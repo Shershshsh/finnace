@@ -16,6 +16,7 @@ import com.example.data.local.CategoryEntity
 import com.example.data.local.CreditCardEntity
 import com.example.data.local.DepositEntity
 import com.example.data.local.PreferencesStore
+import com.example.data.local.SavingsMovementEntity
 import com.example.data.local.TransactionEntity
 import com.example.data.local.TransactionType
 import com.example.data.repository.FinanceRepository
@@ -23,6 +24,7 @@ import com.example.domain.CalendarDate
 import com.example.domain.CreditCardStatus
 import com.example.domain.DepositCalculation
 import com.example.domain.DepositCalculator
+import com.example.domain.DepositProductType
 import com.example.domain.GraceMode
 import com.example.domain.GracePeriodCalculator
 import com.example.domain.GraceUrgency
@@ -195,14 +197,21 @@ class BalanceViewModel(
         CoreBundle(activeAcc, allAcc, cats, txs, cards)
     }
 
-    private val secondaryDataFlow = combine(
+    private val depositsAndMovementsFlow = combine(
         repository.deposits,
+        repository.savingsMovements
+    ) { deps, movements ->
+        deps to movements
+    }
+
+    private val secondaryDataFlow = combine(
+        depositsAndMovementsFlow,
         repository.preferences,
         analyticsPeriodFlow,
         analyticsOffsetFlow,
         todayFlow
-    ) { deps, prefs, period, offset, today ->
-        SecondaryBundle(deps, prefs, period, offset, today)
+    ) { (deps, movements), prefs, period, offset, today ->
+        SecondaryBundle(deps, movements, prefs, period, offset, today)
     }
 
     val uiState: StateFlow<BalanceUiState> = combine(
@@ -210,9 +219,18 @@ class BalanceViewModel(
         secondaryDataFlow
     ) { core, sec ->
         val today = sec.today
+        val movementsByDepositId = sec.savingsMovements.groupBy { it.depositId }
         val cardStatuses = core.cards.map { GracePeriodCalculator.calculateCardStatus(it, today) }
-        val depositCalcs = sec.deposits.map { DepositCalculator.calculate(it, today) }
-        val schedule = GracePeriodCalculator.buildSchedule(core.cards, sec.deposits, today, 90)
+        val depositCalcs = sec.deposits.map { dep ->
+            DepositCalculator.calculate(dep, today, movementsByDepositId[dep.id].orEmpty())
+        }
+        val schedule = GracePeriodCalculator.buildSchedule(
+            cards = core.cards,
+            deposits = sec.deposits,
+            today = today,
+            horizonDays = 90,
+            movementsByDepositId = movementsByDepositId
+        )
 
         val ownFunds = core.activeAccounts
             .filter { it.type != AccountType.CREDIT }
@@ -510,21 +528,53 @@ class BalanceViewModel(
     fun saveDeposit(deposit: DepositEntity) {
         safeLaunch("save_deposit") {
             repository.saveDeposit(deposit)
-            _messages.emit(UiMessage(if (deposit.id == 0L) "Вклад добавлен, напоминания настроены" else "Вклад обновлён"))
+            val isSavings = DepositProductType.fromKey(deposit.productType).isSavings
+            val msg = when {
+                deposit.id == 0L && isSavings -> "Накопительный счёт добавлен"
+                deposit.id == 0L -> "Вклад добавлен, напоминания настроены"
+                isSavings -> "Накопительный счёт обновлён"
+                else -> "Вклад обновлён"
+            }
+            _messages.emit(UiMessage(msg))
+        }
+    }
+
+    fun addSavingsMovement(
+        depositId: Long,
+        amountDeltaKopecks: Long,
+        epochDay: Long,
+        note: String
+    ) {
+        safeLaunch("add_savings_movement") {
+            val ok = repository.addSavingsMovement(depositId, amountDeltaKopecks, epochDay, note)
+            if (ok) {
+                val msg = if (amountDeltaKopecks > 0L) "Счёт пополнен" else "Снятие записано"
+                _messages.emit(UiMessage(msg))
+            } else {
+                _messages.emit(UiMessage("Недостаточно средств на счёте"))
+            }
+        }
+    }
+
+    fun deleteSavingsMovement(movementId: Long) {
+        safeLaunch("delete_savings_movement") {
+            if (repository.deleteSavingsMovement(movementId)) {
+                _messages.emit(UiMessage("Операция по счёту отменена"))
+            }
         }
     }
 
     fun toggleDepositClosed(depositId: Long, closed: Boolean) {
         safeLaunch("toggle_deposit_closed") {
             repository.toggleDepositClosed(depositId, closed)
-            _messages.emit(UiMessage(if (closed) "Вклад отмечен как закрытый" else "Вклад снова активен"))
+            _messages.emit(UiMessage(if (closed) "Продукт отмечен как закрытый" else "Продукт снова активен"))
         }
     }
 
     fun deleteDeposit(depositId: Long) {
         safeLaunch("delete_deposit") {
             repository.deleteDeposit(depositId)
-            _messages.emit(UiMessage("Вклад удалён"))
+            _messages.emit(UiMessage("Запись удалена"))
         }
     }
 
@@ -860,6 +910,7 @@ class BalanceViewModel(
 
     private data class SecondaryBundle(
         val deposits: List<DepositEntity>,
+        val savingsMovements: List<SavingsMovementEntity>,
         val prefs: AppPreferences,
         val period: AnalyticsPeriod,
         val offset: Int,

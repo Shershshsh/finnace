@@ -267,7 +267,7 @@ private fun BalanceAppShell(
                 }
             },
             floatingActionButton = {
-                if (!useRail) {
+                if (!useRail && currentTab != MainTab.CAROUSEL) {
                     FloatingActionButton(
                         onClick = { openQuickAdd(QuickAddPrefill(), source = "fab") },
                         shape = CircleShape,
@@ -291,20 +291,24 @@ private fun BalanceAppShell(
                 if (useRail) {
                     NavigationRail(
                         containerColor = MaterialTheme.colorScheme.surface,
-                        header = {
-                            FloatingActionButton(
-                                onClick = { openQuickAdd(QuickAddPrefill(), source = "rail_fab") },
-                                containerColor = MaterialTheme.colorScheme.primary,
-                                contentColor = MaterialTheme.colorScheme.onPrimary,
-                                modifier = Modifier
-                                    .padding(top = 8.dp, bottom = 8.dp)
-                                    .testTag("rail_fab_quick_add")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Add,
-                                    contentDescription = stringResource(R.string.action_add_transaction)
-                                )
+                        header = if (currentTab != MainTab.CAROUSEL) {
+                            {
+                                FloatingActionButton(
+                                    onClick = { openQuickAdd(QuickAddPrefill(), source = "rail_fab") },
+                                    containerColor = MaterialTheme.colorScheme.primary,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier
+                                        .padding(top = 8.dp, bottom = 8.dp)
+                                        .testTag("rail_fab_quick_add")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Add,
+                                        contentDescription = stringResource(R.string.action_add_transaction)
+                                    )
+                                }
                             }
+                        } else {
+                            null
                         }
                     ) {
                         MainTab.entries.forEach { tab ->
@@ -390,7 +394,9 @@ private fun BalanceAppShell(
                                 onDeleteCreditCard = viewModel::deleteCreditCard,
                                 onSaveDeposit = viewModel::saveDeposit,
                                 onToggleDepositClosed = viewModel::toggleDepositClosed,
-                                onDeleteDeposit = viewModel::deleteDeposit
+                                onDeleteDeposit = viewModel::deleteDeposit,
+                                onAddSavingsMovement = viewModel::addSavingsMovement,
+                                onDeleteSavingsMovement = viewModel::deleteSavingsMovement
                             )
 
                             MainTab.ANALYTICS -> AnalyticsScreen(

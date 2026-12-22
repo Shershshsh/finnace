@@ -99,5 +99,20 @@ data class DepositEntity(
     val notify3Days: Boolean = true,
     val notify1Day: Boolean = true,
     val notifyOnDay: Boolean = true,
-    val isClosed: Boolean = false
+    val isClosed: Boolean = false,
+    val productType: String = "DEPOSIT", // DEPOSIT, SAVINGS_DAILY, SAVINGS_MIN_BALANCE
+    val payoutDay: Int = 1, // 1..31 (31 = последний день месяца)
+    val promoRateBps: Int? = null,
+    val promoEndEpochDay: Long? = null,
+    val capitalizationEnabled: Boolean = true
+)
+
+@Entity(tableName = "savings_movements")
+data class SavingsMovementEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val depositId: Long,
+    val amountDeltaKopecks: Long, // >0 replenishment, <0 withdrawal
+    val epochDay: Long,
+    val note: String = "",
+    val createdAt: Long = System.currentTimeMillis()
 )

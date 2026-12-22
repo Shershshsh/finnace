@@ -2,6 +2,7 @@ package com.example.domain
 
 import com.example.data.local.CreditCardEntity
 import com.example.data.local.DepositEntity
+import com.example.data.local.SavingsMovementEntity
 import java.math.BigDecimal
 import java.math.RoundingMode
 
@@ -15,6 +16,11 @@ enum class GraceMode(val storageKey: String, val titleRu: String, val subtitleRu
         storageKey = "PURCHASE_BASED",
         titleRu = "От даты покупки",
         subtitleRu = "Отсчёт заданного числа дней с даты первой траты в периоде"
+    ),
+    CALENDAR_MONTH_END(
+        storageKey = "CALENDAR_MONTH_END",
+        titleRu = "До конца месяца",
+        subtitleRu = "Беспроцентный период до последнего дня календарного месяца (0% при закрытии в срок)"
     );
 
     companion object {
@@ -48,7 +54,9 @@ data class CreditCardStatus(
 enum class ScheduleEventType(val labelRu: String) {
     CREDIT_MIN_PAYMENT("Мин. платёж"),
     CREDIT_GRACE_END("Конец грейса"),
-    DEPOSIT_MATURITY("Закрытие вклада")
+    DEPOSIT_MATURITY("Закрытие вклада"),
+    SAVINGS_PAYOUT("Выплата процентов"),
+    SAVINGS_PROMO_END("Конец промо-ставки")
 }
 
 data class PaymentScheduleEvent(
@@ -82,6 +90,17 @@ object GracePeriodCalculator {
         } else {
             referenceDate.plusMonths(-1).withDayOfMonthClamped(stmtDay)
         }
+    }
+
+    /**
+     * Returns the last calendar day of the month containing [referenceDate].
+     */
+    fun endOfCalendarMonth(referenceDate: CalendarDate): CalendarDate {
+        return CalendarDate(
+            referenceDate.year,
+            referenceDate.month,
+            CalendarDate.daysInMonth(referenceDate.year, referenceDate.month)
+        )
     }
 
     /**
@@ -148,6 +167,7 @@ object GracePeriodCalculator {
                 }
                 latestPastDue?.toEpochDay()
             }
+            GraceMode.CALENDAR_MONTH_END -> null
         }
     }
 
@@ -182,6 +202,7 @@ object GracePeriodCalculator {
         val (periodStart, graceEnd, upcomingMinPays) = when (mode) {
             GraceMode.STATEMENT_BASED -> computeStatementBasedDates(card, today)
             GraceMode.PURCHASE_BASED -> computePurchaseBasedDates(card, today)
+            GraceMode.CALENDAR_MONTH_END -> computeCalendarMonthEndDates(card, today)
         }
         val nextMinPay = upcomingMinPays.firstOrNull()
 
@@ -211,16 +232,16 @@ object GracePeriodCalculator {
         )
     }
 
-    /**
-     * Statement-based grace calculation:
-     * - Billing cycle starts at [graceStartEpochDay] (if tracked) or the latest statementDay <= today.
-     * - Full interest-free grace ends at cycleStart + graceDays.
-     * - The first statement containing this debt closes strictly AFTER cycleStart,
-     *   and its minimum payment is due paymentPeriodDays later.
-     * - Any statement whose close date <= lastMinPaymentEpochDay is already paid and advances
-     *   to the next monthly statement. Unpaid statements stay visible (and become OVERDUE once
-     *   today > dueDate) until marked paid or settled via payment.
-     */
+    private fun computeCalendarMonthEndDates(
+        card: CreditCardEntity,
+        today: CalendarDate
+    ): Triple<CalendarDate, CalendarDate, List<CalendarDate>> {
+        val anchor = card.graceStartEpochDay?.let { CalendarDate.fromEpochDay(it) } ?: today
+        val periodStart = CalendarDate(anchor.year, anchor.month, 1)
+        val graceEnd = endOfCalendarMonth(anchor)
+        return Triple(periodStart, graceEnd, emptyList())
+    }
+
     private fun computeStatementBasedDates(
         card: CreditCardEntity,
         today: CalendarDate
@@ -251,14 +272,6 @@ object GracePeriodCalculator {
         return Triple(cycleStart, graceEnd, upcoming)
     }
 
-    /**
-     * Purchase-based grace calculation:
-     * - Grace starts at [graceStartEpochDay] (date of first purchase) or today.
-     * - Full grace ends at graceStart + graceDays.
-     * - First monthly minimum payment falls on the first minPaymentDay at least 20 days after graceStart.
-     * - A payment recorded on lastPaid settles any scheduled min payment whose window
-     *   (dueDate - 20 days) has been reached.
-     */
     private fun computePurchaseBasedDates(
         card: CreditCardEntity,
         today: CalendarDate
@@ -305,7 +318,8 @@ object GracePeriodCalculator {
         cards: List<CreditCardEntity>,
         deposits: List<DepositEntity>,
         today: CalendarDate = CalendarDate.today(),
-        horizonDays: Int = 90
+        horizonDays: Int = 90,
+        movementsByDepositId: Map<Long, List<SavingsMovementEntity>> = emptyMap()
     ): List<PaymentScheduleEvent> {
         val events = mutableListOf<PaymentScheduleEvent>()
         val horizonDate = today.plusDays(horizonDays)
@@ -340,6 +354,7 @@ object GracePeriodCalculator {
             val upcomingMins = when (mode) {
                 GraceMode.STATEMENT_BASED -> computeStatementBasedDates(card, today).third
                 GraceMode.PURCHASE_BASED -> computePurchaseBasedDates(card, today).third
+                GraceMode.CALENDAR_MONTH_END -> emptyList()
             }
             for (minDate in upcomingMins.take(4)) {
                 if (minDate <= horizonDate) {
@@ -365,27 +380,76 @@ object GracePeriodCalculator {
         val oldestExpiredDeposit = today.plusDays(-MAX_EXPIRED_DEPOSIT_SCHEDULE_DAYS)
         for (deposit in deposits) {
             if (deposit.isClosed) continue
-            val endDate = CalendarDate.fromEpochDay(deposit.endEpochDay)
-            if (endDate in oldestExpiredDeposit..horizonDate) {
-                val days = today.daysUntil(endDate)
-                val info = DepositCalculator.calculate(deposit, today)
-                events.add(
-                    PaymentScheduleEvent(
-                        id = "dep_${deposit.id}_${endDate.toEpochDay()}",
-                        date = endDate,
-                        daysUntil = days,
-                        type = ScheduleEventType.DEPOSIT_MATURITY,
-                        title = deposit.title,
-                        bankName = deposit.bankName,
-                        subtitle = buildString {
-                            if (deposit.ownerLabel.isNotBlank()) append("${deposit.ownerLabel} • ")
-                            append("Доход +${MoneyFormatter.formatKopecks(info.projectedProfitKopecks)}")
-                        },
-                        amountKopecks = deposit.principalKopecks + info.projectedProfitKopecks,
-                        depositId = deposit.id,
-                        isUrgent = days <= 7
+            val productType = DepositProductType.fromKey(deposit.productType)
+            val info = DepositCalculator.calculate(
+                deposit = deposit,
+                today = today,
+                movements = movementsByDepositId[deposit.id].orEmpty()
+            )
+            if (productType == DepositProductType.DEPOSIT) {
+                val endDate = CalendarDate.fromEpochDay(deposit.endEpochDay)
+                if (endDate in oldestExpiredDeposit..horizonDate) {
+                    val days = today.daysUntil(endDate)
+                    events.add(
+                        PaymentScheduleEvent(
+                            id = "dep_${deposit.id}_${endDate.toEpochDay()}",
+                            date = endDate,
+                            daysUntil = days,
+                            type = ScheduleEventType.DEPOSIT_MATURITY,
+                            title = deposit.title,
+                            bankName = deposit.bankName,
+                            subtitle = "Доход +${MoneyFormatter.formatKopecks(info.projectedProfitKopecks)}",
+                            amountKopecks = deposit.principalKopecks + info.projectedProfitKopecks,
+                            depositId = deposit.id,
+                            isUrgent = days <= 7
+                        )
                     )
-                )
+                }
+            } else {
+                // Savings account: payout date + optional promo-rate end date
+                info.nextPayoutDate?.let { payoutDate ->
+                    if (payoutDate <= horizonDate) {
+                        val days = today.daysUntil(payoutDate)
+                        val extraTip = if (productType == DepositProductType.SAVINGS_MIN_BALANCE) {
+                            "Окно для снятия/пополнения без потерь"
+                        } else {
+                            "Накопительный счёт (${productType.shortTitleRu})"
+                        }
+                        events.add(
+                            PaymentScheduleEvent(
+                                id = "sav_pay_${deposit.id}_${payoutDate.toEpochDay()}",
+                                date = payoutDate,
+                                daysUntil = days,
+                                type = ScheduleEventType.SAVINGS_PAYOUT,
+                                title = deposit.title,
+                                bankName = deposit.bankName,
+                                subtitle = "$extraTip · +${MoneyFormatter.formatKopecks(info.projectedProfitKopecks)}",
+                                amountKopecks = info.projectedProfitKopecks,
+                                depositId = deposit.id,
+                                isUrgent = days <= 3
+                            )
+                        )
+                    }
+                }
+                info.promoEndDate?.let { promoEnd ->
+                    if (promoEnd in today..horizonDate && deposit.promoRateBps != null) {
+                        val days = today.daysUntil(promoEnd)
+                        events.add(
+                            PaymentScheduleEvent(
+                                id = "sav_promo_${deposit.id}_${promoEnd.toEpochDay()}",
+                                date = promoEnd,
+                                daysUntil = days,
+                                type = ScheduleEventType.SAVINGS_PROMO_END,
+                                title = deposit.title,
+                                bankName = deposit.bankName,
+                                subtitle = "Ставка снизится с ${MoneyFormatter.formatRateBps(deposit.promoRateBps)} до ${MoneyFormatter.formatRateBps(deposit.annualRateBps)}",
+                                amountKopecks = deposit.principalKopecks,
+                                depositId = deposit.id,
+                                isUrgent = days <= 7
+                            )
+                        )
+                    }
+                }
             }
         }
 

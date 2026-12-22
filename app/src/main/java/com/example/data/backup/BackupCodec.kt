@@ -4,6 +4,7 @@ import com.example.data.local.AccountEntity
 import com.example.data.local.CategoryEntity
 import com.example.data.local.CreditCardEntity
 import com.example.data.local.DepositEntity
+import com.example.data.local.SavingsMovementEntity
 import com.example.data.local.TransactionEntity
 import org.json.JSONArray
 import org.json.JSONObject
@@ -18,6 +19,7 @@ data class BackupSnapshot(
     val transactions: List<TransactionEntity>,
     val creditCards: List<CreditCardEntity>,
     val deposits: List<DepositEntity>,
+    val savingsMovements: List<SavingsMovementEntity> = emptyList(),
     val creditRemindersEnabled: Boolean = true,
     val depositRemindersEnabled: Boolean = true
 )
@@ -29,7 +31,7 @@ data class BackupSnapshot(
 object BackupCodec {
 
     const val FORMAT_APP_ID = "finnace"
-    const val CURRENT_SCHEMA_VERSION = 2
+    const val CURRENT_SCHEMA_VERSION = 3
 
     fun encode(snapshot: BackupSnapshot): String {
         val root = JSONObject().apply {
@@ -153,6 +155,28 @@ object BackupCodec {
                                 put("notify1Day", dep.notify1Day)
                                 put("notifyOnDay", dep.notifyOnDay)
                                 put("isClosed", dep.isClosed)
+                                put("productType", dep.productType)
+                                put("payoutDay", dep.payoutDay)
+                                putNullableInt("promoRateBps", dep.promoRateBps)
+                                putNullableLong("promoEndEpochDay", dep.promoEndEpochDay)
+                                put("capitalizationEnabled", dep.capitalizationEnabled)
+                            }
+                        )
+                    }
+                }
+            )
+            put(
+                "savingsMovements",
+                JSONArray().apply {
+                    snapshot.savingsMovements.forEach { mov ->
+                        put(
+                            JSONObject().apply {
+                                put("id", mov.id)
+                                put("depositId", mov.depositId)
+                                put("amountDeltaKopecks", mov.amountDeltaKopecks)
+                                put("epochDay", mov.epochDay)
+                                put("note", mov.note)
+                                put("createdAt", mov.createdAt)
                             }
                         )
                     }
@@ -258,7 +282,23 @@ object BackupCodec {
                 notify3Days = obj.optBoolean("notify3Days", true),
                 notify1Day = obj.optBoolean("notify1Day", true),
                 notifyOnDay = obj.optBoolean("notifyOnDay", true),
-                isClosed = obj.optBoolean("isClosed", false)
+                isClosed = obj.optBoolean("isClosed", false),
+                productType = obj.optString("productType", "DEPOSIT"),
+                payoutDay = obj.optInt("payoutDay", 1),
+                promoRateBps = obj.optNullableInt("promoRateBps"),
+                promoEndEpochDay = obj.optNullableLong("promoEndEpochDay"),
+                capitalizationEnabled = obj.optBoolean("capitalizationEnabled", true)
+            )
+        }
+
+        val savingsMovements = parseArray(root.optJSONArray("savingsMovements")) { obj ->
+            SavingsMovementEntity(
+                id = obj.getLong("id"),
+                depositId = obj.getLong("depositId"),
+                amountDeltaKopecks = obj.getLong("amountDeltaKopecks"),
+                epochDay = obj.getLong("epochDay"),
+                note = obj.optString("note", ""),
+                createdAt = obj.optLong("createdAt", System.currentTimeMillis())
             )
         }
 
@@ -272,6 +312,7 @@ object BackupCodec {
             transactions = transactions,
             creditCards = creditCards,
             deposits = deposits,
+            savingsMovements = savingsMovements,
             creditRemindersEnabled = creditRem,
             depositRemindersEnabled = depositRem
         )
@@ -290,8 +331,17 @@ object BackupCodec {
         if (value == null) put(key, JSONObject.NULL) else put(key, value)
     }
 
+    private fun JSONObject.putNullableInt(key: String, value: Int?) {
+        if (value == null) put(key, JSONObject.NULL) else put(key, value)
+    }
+
     private fun JSONObject.optNullableLong(key: String): Long? {
         if (!has(key) || isNull(key)) return null
         return optLong(key)
+    }
+
+    private fun JSONObject.optNullableInt(key: String): Int? {
+        if (!has(key) || isNull(key)) return null
+        return optInt(key)
     }
 }

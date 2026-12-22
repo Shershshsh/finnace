@@ -16,7 +16,10 @@ import com.example.MainActivity
 import com.example.R
 import com.example.data.local.CreditCardEntity
 import com.example.data.local.DepositEntity
+import com.example.data.local.SavingsMovementEntity
 import com.example.domain.CalendarDate
+import com.example.domain.DepositCalculator
+import com.example.domain.DepositProductType
 import com.example.domain.GracePeriodCalculator
 import com.example.domain.MoneyFormatter
 import com.example.telemetry.AppTelemetry
@@ -141,7 +144,8 @@ object KeyDateAlarmScheduler {
         creditEnabled: Boolean,
         depositEnabled: Boolean,
         today: CalendarDate = CalendarDate.today(),
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        movementsByDepositId: Map<Long, List<SavingsMovementEntity>> = emptyMap()
     ) {
         NotificationHelper.ensureChannels(context)
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
@@ -216,34 +220,93 @@ object KeyDateAlarmScheduler {
         if (depositEnabled) {
             for (deposit in deposits) {
                 if (deposit.isClosed) continue
-                val endDate = CalendarDate.fromEpochDay(deposit.endEpochDay)
+                val productType = DepositProductType.fromKey(deposit.productType)
                 val offsets = buildList {
                     if (deposit.notify7Days) add(7)
                     if (deposit.notify3Days) add(3)
                     if (deposit.notify1Day) add(1)
                     if (deposit.notifyOnDay) add(0)
                 }
-                offsets.forEachIndexed { idx, offset ->
-                    val triggerDate = endDate.plusDays(-offset)
-                    val triggerMillis = triggerDate.toLocalMillisAtHour(10, 0)
-                    if (triggerMillis > nowMillis) {
-                        val whenLabel = when (offset) {
-                            0 -> "Сегодня заканчивается вклад"
-                            1 -> "Завтра заканчивается вклад"
-                            else -> "Через $offset дн. заканчивается вклад"
+
+                if (productType == DepositProductType.DEPOSIT) {
+                    val endDate = CalendarDate.fromEpochDay(deposit.endEpochDay)
+                    offsets.forEachIndexed { idx, offset ->
+                        val triggerDate = endDate.plusDays(-offset)
+                        val triggerMillis = triggerDate.toLocalMillisAtHour(10, 0)
+                        if (triggerMillis > nowMillis) {
+                            val whenLabel = when (offset) {
+                                0 -> "Сегодня заканчивается вклад"
+                                1 -> "Завтра заканчивается вклад"
+                                else -> "Через $offset дн. заканчивается вклад"
+                            }
+                            val reqCode = (40000 + deposit.id * 10 + idx).toInt()
+                            scheduleSingle(
+                                context = context,
+                                alarmManager = alarmManager,
+                                requestCode = reqCode,
+                                triggerMillis = triggerMillis,
+                                channelId = NotificationHelper.CHANNEL_DEPOSIT,
+                                title = "${deposit.bankName}: ${deposit.title}",
+                                body = "$whenLabel (${endDate.formatShortRu()}). Сумма: ${MoneyFormatter.formatKopecks(deposit.principalKopecks)}."
+                            )
+                            scheduledCodes.add(reqCode.toString())
+                            depositAlarms++
                         }
-                        val reqCode = (40000 + deposit.id * 10 + idx).toInt()
-                        scheduleSingle(
-                            context = context,
-                            alarmManager = alarmManager,
-                            requestCode = reqCode,
-                            triggerMillis = triggerMillis,
-                            channelId = NotificationHelper.CHANNEL_DEPOSIT,
-                            title = "${deposit.bankName}: ${deposit.title}",
-                            body = "$whenLabel (${endDate.formatShortRu()}). Сумма: ${MoneyFormatter.formatKopecks(deposit.principalKopecks)}."
-                        )
-                        scheduledCodes.add(reqCode.toString())
-                        depositAlarms++
+                    }
+                } else {
+                    val movements = movementsByDepositId[deposit.id].orEmpty()
+                    val calc = DepositCalculator.calculate(deposit, today, movements)
+
+                    calc.nextPayoutDate?.let { payoutDate ->
+                        offsets.forEachIndexed { idx, offset ->
+                            val triggerDate = payoutDate.plusDays(-offset)
+                            val triggerMillis = triggerDate.toLocalMillisAtHour(10, 0)
+                            if (triggerMillis > nowMillis) {
+                                val whenLabel = when (offset) {
+                                    0 -> "Сегодня выплата процентов по счёту"
+                                    1 -> "Завтра выплата процентов по счёту"
+                                    else -> "Через $offset дн. выплата процентов"
+                                }
+                                val reqCode = (45000 + deposit.id * 10 + idx).toInt()
+                                scheduleSingle(
+                                    context = context,
+                                    alarmManager = alarmManager,
+                                    requestCode = reqCode,
+                                    triggerMillis = triggerMillis,
+                                    channelId = NotificationHelper.CHANNEL_DEPOSIT,
+                                    title = "${deposit.bankName}: ${deposit.title}",
+                                    body = "$whenLabel (${payoutDate.formatShortRu()}). Ожидаемо: +${MoneyFormatter.formatKopecks(calc.projectedProfitKopecks)}."
+                                )
+                                scheduledCodes.add(reqCode.toString())
+                                depositAlarms++
+                            }
+                        }
+                    }
+
+                    calc.promoEndDate?.takeIf { calc.isPromoActive }?.let { promoEnd ->
+                        offsets.forEachIndexed { idx, offset ->
+                            val triggerDate = promoEnd.plusDays(-offset)
+                            val triggerMillis = triggerDate.toLocalMillisAtHour(10, 15)
+                            if (triggerMillis > nowMillis) {
+                                val whenLabel = when (offset) {
+                                    0 -> "Сегодня заканчивается промо-ставка"
+                                    1 -> "Завтра закончится промо-ставка"
+                                    else -> "Через $offset дн. закончится промо-ставка"
+                                }
+                                val reqCode = (50000 + deposit.id * 10 + idx).toInt()
+                                scheduleSingle(
+                                    context = context,
+                                    alarmManager = alarmManager,
+                                    requestCode = reqCode,
+                                    triggerMillis = triggerMillis,
+                                    channelId = NotificationHelper.CHANNEL_DEPOSIT,
+                                    title = "${deposit.bankName}: ${deposit.title}",
+                                    body = "$whenLabel ${MoneyFormatter.formatRateBps(deposit.promoRateBps ?: calc.effectiveRateBps)} (${promoEnd.formatShortRu()}). Далее базовая ${MoneyFormatter.formatRateBps(deposit.annualRateBps)}."
+                                )
+                                scheduledCodes.add(reqCode.toString())
+                                depositAlarms++
+                            }
+                        }
                     }
                 }
             }

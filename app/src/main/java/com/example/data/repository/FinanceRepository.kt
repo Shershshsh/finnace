@@ -13,11 +13,13 @@ import com.example.data.local.CategoryEntity
 import com.example.data.local.CreditCardEntity
 import com.example.data.local.DepositEntity
 import com.example.data.local.PreferencesStore
+import com.example.data.local.SavingsMovementEntity
 import com.example.data.local.TransactionEntity
 import com.example.data.local.TransactionType
 import com.example.domain.BankPresets
 import com.example.domain.CalendarDate
 import com.example.domain.DepositCalculator
+import com.example.domain.DepositProductType
 import com.example.domain.GraceMode
 import com.example.domain.GracePeriodCalculator
 import com.example.notifications.KeyDateAlarmScheduler
@@ -43,6 +45,7 @@ class FinanceRepository(
     private val transactionDao = database.transactionDao()
     private val creditCardDao = database.creditCardDao()
     private val depositDao = database.depositDao()
+    private val savingsMovementDao = database.savingsMovementDao()
 
     val activeAccounts: Flow<List<AccountEntity>> = accountDao.observeActiveAccounts()
     val allAccounts: Flow<List<AccountEntity>> = accountDao.observeAllAccounts()
@@ -50,6 +53,7 @@ class FinanceRepository(
     val transactions: Flow<List<TransactionEntity>> = transactionDao.observeAllTransactions()
     val creditCards: Flow<List<CreditCardEntity>> = creditCardDao.observeAllCards()
     val deposits: Flow<List<DepositEntity>> = depositDao.observeAllDeposits()
+    val savingsMovements: Flow<List<SavingsMovementEntity>> = savingsMovementDao.observeAllMovements()
     val preferences: Flow<AppPreferences> = preferencesStore.preferencesFlow
 
     suspend fun ensureInitialized() {
@@ -545,6 +549,7 @@ class FinanceRepository(
                         GraceMode.STATEMENT_BASED -> GracePeriodCalculator
                             .statementCycleStartFor(txDate, card.statementDay)
                             .toEpochDay()
+                        GraceMode.CALENDAR_MONTH_END -> CalendarDate(txDate.year, txDate.month, 1).toEpochDay()
                     }
                     when {
                         card.graceStartEpochDay == null -> candidateStart
@@ -576,6 +581,10 @@ class FinanceRepository(
                                 GraceMode.PURCHASE_BASED -> {
                                     val windowStart = nextMin.plusDays(-20)
                                     maxOf(txDate, windowStart).toEpochDay()
+                                }
+                                GraceMode.CALENDAR_MONTH_END -> {
+                                    val monthStart = CalendarDate(nextMin.year, nextMin.month, 1)
+                                    maxOf(txDate, monthStart).toEpochDay()
                                 }
                             }
                             maxOf(card.lastMinPaymentEpochDay ?: Long.MIN_VALUE, settledAnchor)
@@ -682,6 +691,7 @@ class FinanceRepository(
                         .statementCycleStartFor(today, statementDay)
                         .toEpochDay()
                     GraceMode.PURCHASE_BASED -> today.toEpochDay()
+                    GraceMode.CALENDAR_MONTH_END -> CalendarDate(today.year, today.month, 1).toEpochDay()
                 }
             }
 
@@ -832,6 +842,10 @@ class FinanceRepository(
                     val windowStart = nextMin.plusDays(-20)
                     maxOf(today, windowStart).toEpochDay()
                 }
+                GraceMode.CALENDAR_MONTH_END -> {
+                    val monthStart = CalendarDate(nextMin.year, nextMin.month, 1)
+                    maxOf(today, monthStart).toEpochDay()
+                }
             }
         } else {
             today.toEpochDay()
@@ -879,25 +893,31 @@ class FinanceRepository(
     }
 
     suspend fun saveDeposit(deposit: DepositEntity) {
-        val isNew = deposit.id == 0L
+        val sanitized = deposit.copy(ownerLabel = "")
+        val isNew = sanitized.id == 0L
         val finalId = if (isNew) {
-            depositDao.insert(deposit)
+            depositDao.insert(sanitized)
         } else {
-            depositDao.update(deposit)
-            deposit.id
+            depositDao.update(sanitized)
+            sanitized.id
         }
-        val saved = deposit.copy(id = finalId)
-        val calc = DepositCalculator.calculate(saved)
+        val saved = sanitized.copy(id = finalId)
+        val movements = savingsMovementDao.getForDepositOnce(finalId)
+        val calc = DepositCalculator.calculate(saved, movements = movements)
         AppTelemetry.logEvent(
             name = "deposit_saved",
             params = mapOf(
                 "is_new" to isNew,
                 "deposit_id" to finalId,
+                "product_type" to saved.productType,
                 "bank" to saved.bankName,
                 "title" to saved.title,
-                "owner" to saved.ownerLabel,
                 "principal_rub" to AppTelemetry.formatRubles(saved.principalKopecks),
                 "rate_bps" to saved.annualRateBps,
+                "promo_rate_bps" to saved.promoRateBps,
+                "promo_end_date" to calc.promoEndDate?.formatNumeric(),
+                "payout_day" to saved.payoutDay,
+                "capitalization" to saved.capitalizationEnabled,
                 "payout_mode" to saved.payoutMode,
                 "start_date" to calc.startDate.formatNumeric(),
                 "end_date" to calc.endDate.formatNumeric(),
@@ -914,6 +934,83 @@ class FinanceRepository(
         syncWidgetAndAlarms()
     }
 
+    suspend fun addSavingsMovement(
+        depositId: Long,
+        amountDeltaKopecks: Long,
+        epochDay: Long,
+        note: String = ""
+    ): Boolean {
+        if (amountDeltaKopecks == 0L) return false
+        var updatedDeposit: DepositEntity? = null
+        val applied = database.withTransaction {
+            val deposit = depositDao.getById(depositId) ?: return@withTransaction false
+            val nextBalance = deposit.principalKopecks + amountDeltaKopecks
+            if (nextBalance < 0L) return@withTransaction false
+            savingsMovementDao.insert(
+                SavingsMovementEntity(
+                    depositId = depositId,
+                    amountDeltaKopecks = amountDeltaKopecks,
+                    epochDay = epochDay,
+                    note = note.trim()
+                )
+            )
+            val updated = deposit.copy(principalKopecks = nextBalance)
+            depositDao.update(updated)
+            updatedDeposit = updated
+            true
+        }
+        if (applied) {
+            updatedDeposit?.let { dep ->
+                AppTelemetry.logEvent(
+                    name = "savings_movement_added",
+                    params = mapOf(
+                        "deposit_id" to dep.id,
+                        "product_type" to dep.productType,
+                        "bank" to dep.bankName,
+                        "title" to dep.title,
+                        "direction" to if (amountDeltaKopecks > 0L) "topup" else "withdraw",
+                        "delta_rub" to AppTelemetry.formatRubles(kotlin.math.abs(amountDeltaKopecks)),
+                        "new_balance_rub" to AppTelemetry.formatRubles(dep.principalKopecks),
+                        "date" to CalendarDate.fromEpochDay(epochDay).formatNumeric()
+                    ),
+                    flushImmediately = true
+                )
+            }
+            syncWidgetAndAlarms()
+        }
+        return applied
+    }
+
+    suspend fun deleteSavingsMovement(movementId: Long): Boolean {
+        var affectedDeposit: DepositEntity? = null
+        var deletedMovement: SavingsMovementEntity? = null
+        val deleted = database.withTransaction {
+            val movement = savingsMovementDao.getById(movementId) ?: return@withTransaction false
+            val deposit = depositDao.getById(movement.depositId) ?: return@withTransaction false
+            val rolledBackBalance = (deposit.principalKopecks - movement.amountDeltaKopecks).coerceAtLeast(0L)
+            savingsMovementDao.deleteById(movementId)
+            val updated = deposit.copy(principalKopecks = rolledBackBalance)
+            depositDao.update(updated)
+            affectedDeposit = updated
+            deletedMovement = movement
+            true
+        }
+        if (deleted) {
+            AppTelemetry.logEvent(
+                name = "savings_movement_deleted",
+                params = mapOf(
+                    "movement_id" to movementId,
+                    "deposit_id" to affectedDeposit?.id,
+                    "delta_rub" to deletedMovement?.let { AppTelemetry.formatRubles(kotlin.math.abs(it.amountDeltaKopecks)) },
+                    "new_balance_rub" to affectedDeposit?.let { AppTelemetry.formatRubles(it.principalKopecks) }
+                ),
+                flushImmediately = true
+            )
+            syncWidgetAndAlarms()
+        }
+        return deleted
+    }
+
     suspend fun toggleDepositClosed(depositId: Long, closed: Boolean) {
         val existing = depositDao.getById(depositId) ?: return
         depositDao.update(existing.copy(isClosed = closed))
@@ -921,6 +1018,7 @@ class FinanceRepository(
             name = "deposit_closed_toggled",
             params = mapOf(
                 "deposit_id" to depositId,
+                "product_type" to existing.productType,
                 "bank" to existing.bankName,
                 "title" to existing.title,
                 "is_closed" to closed
@@ -931,12 +1029,17 @@ class FinanceRepository(
     }
 
     suspend fun deleteDeposit(depositId: Long) {
-        val existing = depositDao.getById(depositId)
-        depositDao.deleteById(depositId)
+        var existing: DepositEntity? = null
+        database.withTransaction {
+            existing = depositDao.getById(depositId)
+            savingsMovementDao.deleteForDeposit(depositId)
+            depositDao.deleteById(depositId)
+        }
         AppTelemetry.logEvent(
             name = "deposit_deleted",
             params = mapOf(
                 "deposit_id" to depositId,
+                "product_type" to existing?.productType,
                 "bank" to existing?.bankName,
                 "title" to existing?.title
             ),
@@ -988,6 +1091,7 @@ class FinanceRepository(
                 transactions = transactionDao.getAllTransactionsOnce(),
                 creditCards = creditCardDao.getAllCardsOnce(),
                 deposits = depositDao.getAllDepositsOnce(),
+                savingsMovements = savingsMovementDao.getAllMovementsOnce(),
                 creditRemindersEnabled = prefs.creditRemindersEnabled,
                 depositRemindersEnabled = prefs.depositRemindersEnabled
             )
@@ -1002,6 +1106,7 @@ class FinanceRepository(
                 "transactions_count" to snapshot.transactions.size,
                 "cards_count" to snapshot.creditCards.size,
                 "deposits_count" to snapshot.deposits.size,
+                "savings_movements_count" to snapshot.savingsMovements.size,
                 "json_bytes" to json.toByteArray().size
             ),
             flushImmediately = true
@@ -1013,6 +1118,7 @@ class FinanceRepository(
         database.withTransaction {
             transactionDao.deleteAll()
             creditCardDao.deleteAll()
+            savingsMovementDao.deleteAll()
             depositDao.deleteAll()
             accountDao.deleteAll()
             categoryDao.deleteAll()
@@ -1031,6 +1137,9 @@ class FinanceRepository(
             if (snapshot.deposits.isNotEmpty()) {
                 depositDao.insertAll(snapshot.deposits)
             }
+            if (snapshot.savingsMovements.isNotEmpty()) {
+                savingsMovementDao.insertAll(snapshot.savingsMovements)
+            }
             if (snapshot.transactions.isNotEmpty()) {
                 transactionDao.insertAll(snapshot.transactions)
             }
@@ -1048,7 +1157,8 @@ class FinanceRepository(
                 "categories_count" to snapshot.categories.size,
                 "transactions_count" to snapshot.transactions.size,
                 "cards_count" to snapshot.creditCards.size,
-                "deposits_count" to snapshot.deposits.size
+                "deposits_count" to snapshot.deposits.size,
+                "savings_movements_count" to snapshot.savingsMovements.size
             ),
             flushImmediately = true
         )
@@ -1059,6 +1169,7 @@ class FinanceRepository(
         runCatching {
             val cards = creditCardDao.getAllCardsOnce()
             val deposits = depositDao.getActiveDepositsOnce()
+            val movementsByDepositId = savingsMovementDao.getAllMovementsOnce().groupBy { it.depositId }
             val prefs = preferencesStore.preferencesFlow.first()
 
             KeyDateAlarmScheduler.rescheduleAll(
@@ -1066,7 +1177,8 @@ class FinanceRepository(
                 cards = cards,
                 deposits = deposits,
                 creditEnabled = prefs.creditRemindersEnabled,
-                depositEnabled = prefs.depositRemindersEnabled
+                depositEnabled = prefs.depositRemindersEnabled,
+                movementsByDepositId = movementsByDepositId
             )
         }.onFailure { err ->
             AppTelemetry.logError("alarm_sync", "Failed to reschedule key-date alarms", err)

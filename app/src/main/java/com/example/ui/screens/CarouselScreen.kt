@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -24,8 +25,12 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.CheckCircleOutline
 import androidx.compose.material.icons.outlined.CreditCard
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.NotificationsActive
+import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material.icons.outlined.Savings
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -61,8 +66,10 @@ import androidx.compose.ui.unit.dp
 import com.example.data.local.CreditCardEntity
 import com.example.data.local.DepositEntity
 import com.example.domain.BankPresets
+import com.example.domain.CalendarDate
 import com.example.domain.CreditCardStatus
 import com.example.domain.DepositCalculation
+import com.example.domain.DepositProductType
 import com.example.domain.GraceMode
 import com.example.domain.GraceUrgency
 import com.example.domain.MoneyFormatter
@@ -72,6 +79,7 @@ import com.example.telemetry.AppTelemetry
 import com.example.ui.BalanceUiState
 import com.example.ui.components.CreditCardEditorSheet
 import com.example.ui.components.DepositEditorSheet
+import com.example.ui.components.SavingsMovementDialog
 import com.example.ui.theme.LocalFinanceColors
 import com.example.ui.theme.MoneyTextStyles
 
@@ -102,6 +110,8 @@ fun CarouselScreen(
     onSaveDeposit: (DepositEntity) -> Unit,
     onToggleDepositClosed: (Long, Boolean) -> Unit,
     onDeleteDeposit: (Long) -> Unit,
+    onAddSavingsMovement: (depositId: Long, amountDeltaKopecks: Long, epochDay: Long, note: String) -> Unit = { _, _, _, _ -> },
+    onDeleteSavingsMovement: (Long) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var selectedSubTab by remember { mutableIntStateOf(initialSubTab) }
@@ -114,6 +124,8 @@ fun CarouselScreen(
 
     var showDepositSheet by remember { mutableStateOf(false) }
     var editingDeposit by remember { mutableStateOf<DepositEntity?>(null) }
+
+    var movementTarget by remember { mutableStateOf<Pair<DepositCalculation, Boolean>?>(null) }
 
     val subTabs = listOf("Кредитки", "График", "Вклады")
 
@@ -135,7 +147,7 @@ fun CarouselScreen(
                         style = MaterialTheme.typography.headlineLarge
                     )
                     Text(
-                        text = "Грейс-периоды, график и вклады",
+                        text = "Грейс-периоды, график, вклады и счета",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -163,7 +175,7 @@ fun CarouselScreen(
                     ) {
                         Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("Вклад")
+                        Text("Вклад / счёт")
                     }
                 }
             }
@@ -312,9 +324,9 @@ fun CarouselScreen(
                     item(key = "empty_deposits") {
                         EmptyCarouselState(
                             icon = Icons.Outlined.Savings,
-                            title = "Вкладов пока нет",
-                            subtitle = "Добавьте все ваши вклады: банк, владелец, ставка, дата открытия и окончания. Приложение напомнит о ключевых датах заранее.",
-                            buttonLabel = "Добавить вклад",
+                            title = "Вкладов и счетов пока нет",
+                            subtitle = "Добавьте вклады с фиксированным сроком или накопительные счета (ежедневный процент и на минимальный остаток). Приложение рассчитает доход и напомнит о выплатах.",
+                            buttonLabel = "Добавить вклад или счёт",
                             tag = "empty_add_deposit",
                             onAction = {
                                 editingDeposit = null
@@ -332,7 +344,10 @@ fun CarouselScreen(
                             },
                             onToggleClosed = {
                                 onToggleDepositClosed(calc.deposit.id, !calc.deposit.isClosed)
-                            }
+                            },
+                            onTopUp = { movementTarget = calc to false },
+                            onWithdraw = { movementTarget = calc to true },
+                            onDeleteMovement = onDeleteSavingsMovement
                         )
                     }
                 }
@@ -368,6 +383,19 @@ fun CarouselScreen(
             onSave = { deposit ->
                 onSaveDeposit(deposit)
                 showDepositSheet = false
+            }
+        )
+    }
+
+    movementTarget?.let { (calc, isWithdrawal) ->
+        SavingsMovementDialog(
+            calc = calc,
+            isWithdrawal = isWithdrawal,
+            today = uiState.today,
+            onDismiss = { movementTarget = null },
+            onConfirm = { delta, epochDay, note ->
+                onAddSavingsMovement(calc.deposit.id, delta, epochDay, note)
+                movementTarget = null
             }
         )
     }
@@ -517,7 +545,11 @@ private fun CreditCardCarouselItem(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "${card.bankName} • ${status.mode.titleRu} (${card.graceDays} дн.)",
+                            text = if (status.mode == GraceMode.CALENDAR_MONTH_END) {
+                                "${card.bankName} • ${status.mode.titleRu}"
+                            } else {
+                                "${card.bankName} • ${status.mode.titleRu} (${card.graceDays} дн.)"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -709,6 +741,8 @@ private fun ScheduleEventCard(
         ScheduleEventType.CREDIT_GRACE_END -> financeColors.expense
         ScheduleEventType.CREDIT_MIN_PAYMENT -> financeColors.warning
         ScheduleEventType.DEPOSIT_MATURITY -> financeColors.income
+        ScheduleEventType.SAVINGS_PAYOUT -> financeColors.income
+        ScheduleEventType.SAVINGS_PROMO_END -> financeColors.warning
     }
 
     Surface(
@@ -823,7 +857,7 @@ private fun DepositSummaryCard(
             ) {
                 Column {
                     Text(
-                        text = "Всего во вкладах",
+                        text = "Вклады и накопительные счета",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -847,7 +881,7 @@ private fun DepositSummaryCard(
                 }
             }
             Text(
-                text = "Активных вкладов: $activeCount",
+                text = "Активных продуктов: $activeCount",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -859,11 +893,16 @@ private fun DepositSummaryCard(
 private fun DepositCarouselItem(
     calc: DepositCalculation,
     onEdit: () -> Unit,
-    onToggleClosed: () -> Unit
+    onToggleClosed: () -> Unit,
+    onTopUp: () -> Unit,
+    onWithdraw: () -> Unit,
+    onDeleteMovement: (Long) -> Unit
 ) {
     val financeColors = LocalFinanceColors.current
     val deposit = calc.deposit
     val bankColor = Color(BankPresets.colorForBank(deposit.bankName))
+    val isSavings = calc.productType.isSavings
+    var showMovements by remember(deposit.id) { mutableStateOf(false) }
 
     val reminderBadges = buildList {
         if (deposit.notify7Days) add("7д")
@@ -907,40 +946,90 @@ private fun DepositCarouselItem(
                             color = bankColor
                         )
                     }
-                    Column {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
                             text = deposit.title,
                             style = MaterialTheme.typography.titleMedium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        Text(
-                            text = buildString {
-                                append(deposit.bankName)
-                                if (deposit.ownerLabel.isNotBlank()) append(" • ${deposit.ownerLabel}")
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = deposit.bankName,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = MaterialTheme.colorScheme.secondaryContainer
+                            ) {
+                                Text(
+                                    text = calc.productType.badgeRu,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                )
+                            }
+                        }
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Surface(
                         shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer
+                        color = if (calc.isPromoActive) {
+                            financeColors.income.copy(alpha = 0.16f)
+                        } else {
+                            MaterialTheme.colorScheme.primaryContainer
+                        }
                     ) {
                         Text(
-                            text = MoneyFormatter.formatRateBps(deposit.annualRateBps),
+                            text = MoneyFormatter.formatRateBps(calc.effectiveRateBps),
                             style = MoneyTextStyles.small,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            color = if (calc.isPromoActive) {
+                                financeColors.income
+                            } else {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            },
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                         )
                     }
                     IconButton(onClick = onEdit) {
-                        Icon(Icons.Outlined.Edit, contentDescription = "Редактировать вклад", modifier = Modifier.size(18.dp))
+                        Icon(
+                            Icons.Outlined.Edit,
+                            contentDescription = if (isSavings) "Редактировать счёт" else "Редактировать вклад",
+                            modifier = Modifier.size(18.dp)
+                        )
                     }
+                }
+            }
+
+            // Promo rate countdown banner for savings accounts
+            if (isSavings && calc.isPromoActive && calc.promoEndDate != null) {
+                val daysLeft = calc.daysToPromoEnd ?: 0
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (daysLeft <= 7) {
+                        financeColors.warning.copy(alpha = 0.14f)
+                    } else {
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = buildString {
+                            append("Промо-ставка ${MoneyFormatter.formatRateBps(deposit.promoRateBps ?: calc.effectiveRateBps)} до ${calc.promoEndDate.formatShortRu()}")
+                            append(if (daysLeft == 0) " (последний день)" else " · ещё ${MoneyFormatter.formatDaysRu(daysLeft)}")
+                            append(", далее ${MoneyFormatter.formatRateBps(deposit.annualRateBps)}")
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (daysLeft <= 7) financeColors.warning else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
                 }
             }
 
@@ -949,13 +1038,19 @@ private fun DepositCarouselItem(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.Bottom
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = MoneyFormatter.formatKopecks(deposit.principalKopecks),
                         style = MoneyTextStyles.large
                     )
                     Text(
-                        text = calc.payoutMode.titleRu,
+                        text = if (isSavings) {
+                            val dayText = if (deposit.payoutDay >= 31) "в последний день мес." else "${deposit.payoutDay}-го числа"
+                            val capText = if (deposit.capitalizationEnabled) "капитализация" else "выплата"
+                            "Выплата $dayText · $capText"
+                        } else {
+                            calc.payoutMode.titleRu
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -967,14 +1062,75 @@ private fun DepositCarouselItem(
                         color = financeColors.income
                     )
                     Text(
-                        text = "к ${calc.endDate.formatShortRu()}",
+                        text = if (isSavings) {
+                            "к ${calc.nextPayoutDate?.formatShortRu() ?: calc.endDate.formatShortRu()}"
+                        } else {
+                            "к ${calc.endDate.formatShortRu()}"
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
 
-            // Term timeline progress bar
+            if (isSavings) {
+                // Savings-specific accrual strip
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        if (calc.productType == DepositProductType.SAVINGS_DAILY) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "Начислено за период",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = "+${MoneyFormatter.formatKopecks(calc.accruedSoFarKopecks)}",
+                                    style = MoneyTextStyles.small,
+                                    color = financeColors.income
+                                )
+                            }
+                        } else {
+                            val minBal = calc.minBalanceInPeriodKopecks ?: deposit.principalKopecks
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "База % (мин. остаток)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = MoneyFormatter.formatKopecks(minBal),
+                                    style = MoneyTextStyles.small,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                            val nextPeriodProfit = calc.nextPeriodProjectedProfitKopecks
+                            if (deposit.principalKopecks > minBal && calc.nextPayoutDate != null && nextPeriodProfit != null) {
+                                Text(
+                                    text = "Полный остаток заработает с ${calc.nextPayoutDate.plusDays(1).formatShortRu()} (+${MoneyFormatter.formatKopecks(nextPeriodProfit)}/период)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Timeline progress bar (fixed term for deposit, billing period for savings)
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 LinearProgressIndicator(
                     progress = { calc.progressFraction },
@@ -992,13 +1148,19 @@ private fun DepositCarouselItem(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = "Старт: ${calc.startDate.formatNumeric()}",
+                        text = if (isSavings) {
+                            "Период: ${(calc.periodStartDate ?: calc.startDate).formatShortRu()}"
+                        } else {
+                            "Старт: ${calc.startDate.formatNumeric()}"
+                        },
                         style = MoneyTextStyles.caption,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(
                         text = when {
                             deposit.isClosed -> "Закрыт"
+                            isSavings && (calc.daysToPayout ?: calc.daysRemaining) <= 0 -> "Выплата сегодня!"
+                            isSavings -> "Выплата через ${MoneyFormatter.formatDaysRu(calc.daysToPayout ?: calc.daysRemaining)}"
                             calc.daysRemaining <= 0 -> "Срок истёк!"
                             else -> "Осталось ${MoneyFormatter.formatDaysRu(calc.daysRemaining)}"
                         },
@@ -1007,10 +1169,126 @@ private fun DepositCarouselItem(
                         else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(
-                        text = "Финиш: ${calc.endDate.formatNumeric()}",
+                        text = if (isSavings) {
+                            "Выплата: ${(calc.nextPayoutDate ?: calc.endDate).formatShortRu()}"
+                        } else {
+                            "Финиш: ${calc.endDate.formatNumeric()}"
+                        },
                         style = MoneyTextStyles.caption,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+            }
+
+            // Replenish / Withdraw action buttons for active savings accounts
+            if (isSavings && !deposit.isClosed) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilledTonalButton(
+                        onClick = onTopUp,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("savings_topup_btn_${deposit.id}")
+                    ) {
+                        Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Пополнить")
+                    }
+                    OutlinedButton(
+                        onClick = onWithdraw,
+                        enabled = deposit.principalKopecks > 0L,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("savings_withdraw_btn_${deposit.id}")
+                    ) {
+                        Icon(Icons.Outlined.Remove, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Снять")
+                    }
+                }
+            }
+
+            // Collapsible savings movement history
+            if (isSavings && calc.movements.isNotEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { showMovements = !showMovements }
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                                .testTag("savings_history_toggle_${deposit.id}"),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Операции по счёту (${calc.movements.size})",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Icon(
+                                imageVector = if (showMovements) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                contentDescription = if (showMovements) "Скрыть операции" else "Показать операции",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        AnimatedVisibility(visible = showMovements) {
+                            Column(modifier = Modifier.padding(start = 12.dp, end = 4.dp, bottom = 8.dp)) {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                calc.movements.take(15).forEach { mv ->
+                                    val isPositive = mv.amountDeltaKopecks > 0L
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = mv.note.ifBlank { if (isPositive) "Пополнение" else "Снятие" },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = CalendarDate.fromEpochDay(mv.epochDay).formatShortRu(),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text(
+                                                text = MoneyFormatter.formatKopecks(mv.amountDeltaKopecks, showSign = true),
+                                                style = MoneyTextStyles.small,
+                                                color = if (isPositive) financeColors.income else financeColors.expense
+                                            )
+                                            IconButton(
+                                                onClick = { onDeleteMovement(mv.id) },
+                                                modifier = Modifier.testTag("savings_movement_delete_${mv.id}")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.DeleteOutline,
+                                                    contentDescription = "Отменить операцию",
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -1044,7 +1322,13 @@ private fun DepositCarouselItem(
                     onClick = onToggleClosed,
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
                 ) {
-                    Text(if (deposit.isClosed) "Возобновить" else "Закрыть вклад")
+                    Text(
+                        when {
+                            deposit.isClosed -> "Возобновить"
+                            isSavings -> "Закрыть счёт"
+                            else -> "Закрыть вклад"
+                        }
+                    )
                 }
             }
         }

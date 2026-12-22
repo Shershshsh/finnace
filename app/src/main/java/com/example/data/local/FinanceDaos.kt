@@ -165,3 +165,33 @@ interface DepositDao {
     @Query("DELETE FROM deposits")
     suspend fun deleteAll()
 }
+
+@Dao
+interface SavingsMovementDao {
+    @Query("SELECT * FROM savings_movements ORDER BY epochDay DESC, id DESC")
+    fun observeAllMovements(): Flow<List<SavingsMovementEntity>>
+
+    @Query("SELECT * FROM savings_movements ORDER BY id ASC")
+    suspend fun getAllMovementsOnce(): List<SavingsMovementEntity>
+
+    @Query("SELECT * FROM savings_movements WHERE depositId = :depositId ORDER BY epochDay ASC, id ASC")
+    suspend fun getForDepositOnce(depositId: Long): List<SavingsMovementEntity>
+
+    @Query("SELECT * FROM savings_movements WHERE id = :id LIMIT 1")
+    suspend fun getById(id: Long): SavingsMovementEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(movement: SavingsMovementEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(movements: List<SavingsMovementEntity>)
+
+    @Query("DELETE FROM savings_movements WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM savings_movements WHERE depositId = :depositId")
+    suspend fun deleteForDeposit(depositId: Long)
+
+    @Query("DELETE FROM savings_movements")
+    suspend fun deleteAll()
+}

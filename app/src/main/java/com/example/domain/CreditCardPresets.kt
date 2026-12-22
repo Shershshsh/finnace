@@ -179,15 +179,17 @@ object CreditCardPresets {
         ),
         // ВБ Банк
         CreditCardPreset(
-            id = "wb_credit",
+            id = "wb_cash",
             bankName = "ВБ Банк",
-            cardName = "WB Кредитный лимит",
-            badge = "От покупки · 60 дн.",
-            graceMode = GraceMode.PURCHASE_BASED,
-            graceDays = 60,
-            minPaymentDay = 20,
-            minPaymentPercentBps = 500,
-            tipRu = "Кредитный лимит / WB Кэш в Вайлдберриз Банке. Условия персональные — при необходимости скорректируйте дни и платёж."
+            cardName = "WB Кэш",
+            badge = "До конца мес. · 0%",
+            graceMode = GraceMode.CALENDAR_MONTH_END,
+            graceDays = 31,
+            statementDay = 1,
+            paymentPeriodDays = 0,
+            minPaymentDay = 31,
+            minPaymentPercentBps = 1000,
+            tipRu = "Грейс до последнего дня календарного месяца: 0% при полном погашении в срок. При непогашении — комиссия 50 ₽ за каждую 1 000 ₽ долга, обязательный платёж до 10%. По акции переводы и снятие 0 ₽."
         ),
         // РСХБ
         CreditCardPreset(

@@ -51,6 +51,7 @@ class PackageUpdateAndBootReceiver : BroadcastReceiver() {
             val prefsStore = prefsOverride ?: PreferencesStore(context)
             val cards = db.creditCardDao().getAllCardsOnce()
             val deposits = db.depositDao().getActiveDepositsOnce()
+            val movementsByDepositId = db.savingsMovementDao().getAllMovementsOnce().groupBy { it.depositId }
             val prefs = prefsStore.preferencesFlow.first()
 
             KeyDateAlarmScheduler.rescheduleAll(
@@ -58,7 +59,8 @@ class PackageUpdateAndBootReceiver : BroadcastReceiver() {
                 cards = cards,
                 deposits = deposits,
                 creditEnabled = prefs.creditRemindersEnabled,
-                depositEnabled = prefs.depositRemindersEnabled
+                depositEnabled = prefs.depositRemindersEnabled,
+                movementsByDepositId = movementsByDepositId
             )
 
             val eventName = if (action == Intent.ACTION_MY_PACKAGE_REPLACED) {

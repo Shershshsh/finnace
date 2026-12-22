@@ -172,13 +172,18 @@ fun CreditCardEditorSheet(
         minPayDayText = preset.minPaymentDay.toString()
         minPayPercentText = (preset.minPaymentPercentBps / 100.0).toString().removeSuffix(".0")
         selectedPresetTip = preset.tipRu
-        val defaultStart = if (preset.graceMode == GraceMode.STATEMENT_BASED) {
-            GracePeriodCalculator.statementCycleStartFor(today, preset.statementDay)
-        } else {
-            today
+        val defaultStart = when (preset.graceMode) {
+            GraceMode.STATEMENT_BASED -> GracePeriodCalculator.statementCycleStartFor(today, preset.statementDay)
+            GraceMode.PURCHASE_BASED -> today
+            GraceMode.CALENDAR_MONTH_END -> CalendarDate(today.year, today.month, 1)
         }
+        anchorInputMode = GraceAnchorInputMode.START_DATE
         graceStartText = defaultStart.formatNumeric()
-        graceEndText = defaultStart.plusDays(preset.graceDays).formatNumeric()
+        graceEndText = if (preset.graceMode == GraceMode.CALENDAR_MONTH_END) {
+            GracePeriodCalculator.endOfCalendarMonth(defaultStart).formatNumeric()
+        } else {
+            defaultStart.plusDays(preset.graceDays).formatNumeric()
+        }
         showAdvancedGrace = false
         step = 2
         AppTelemetry.logEvent(
@@ -195,7 +200,11 @@ fun CreditCardEditorSheet(
     val effectiveBank = if (selectedBank == "Другой банк") customBank.trim() else selectedBank
     val parsedLimit = MoneyFormatter.parseRublesToKopecks(limitText)
     val parsedDebt = MoneyFormatter.parseRublesToKopecks(debtText)
-    val parsedGraceDays = graceDaysText.toIntOrNull()?.coerceIn(15, 365)
+    val parsedGraceDays = if (graceMode == GraceMode.CALENDAR_MONTH_END) {
+        31
+    } else {
+        graceDaysText.toIntOrNull()?.coerceIn(15, 365)
+    }
     val parsedStatementDay = statementDayText.toIntOrNull()?.coerceIn(1, 31) ?: 1
     val parsedPaymentWindow = paymentWindowText.toIntOrNull()?.coerceIn(5, 60) ?: 20
     val parsedMinPayDay = minPayDayText.toIntOrNull()?.coerceIn(1, 31) ?: 20
@@ -204,9 +213,12 @@ fun CreditCardEditorSheet(
     val parsedGraceStart = CalendarDate.parseNumeric(graceStartText)
     val parsedGraceEnd = CalendarDate.parseNumeric(graceEndText)
 
-    val resolvedGraceStartDate: CalendarDate? = when (anchorInputMode) {
-        GraceAnchorInputMode.START_DATE -> parsedGraceStart
-        GraceAnchorInputMode.END_DATE -> if (parsedGraceEnd != null && parsedGraceDays != null) {
+    val resolvedGraceStartDate: CalendarDate? = when {
+        graceMode == GraceMode.CALENDAR_MONTH_END -> {
+            parsedGraceStart?.let { CalendarDate(it.year, it.month, 1) }
+        }
+        anchorInputMode == GraceAnchorInputMode.START_DATE -> parsedGraceStart
+        else -> if (parsedGraceEnd != null && parsedGraceDays != null) {
             parsedGraceEnd.plusDays(-parsedGraceDays)
         } else {
             null
@@ -224,8 +236,14 @@ fun CreditCardEditorSheet(
         parsedGraceDays != null &&
         dateInputValid
 
-    // Keep paired start/end grace date text synchronized when graceDays changes
-    LaunchedEffect(parsedGraceDays) {
+    // Keep paired start/end grace date text synchronized when graceDays or graceMode changes
+    LaunchedEffect(parsedGraceDays, graceMode) {
+        if (graceMode == GraceMode.CALENDAR_MONTH_END) {
+            anchorInputMode = GraceAnchorInputMode.START_DATE
+            val base = parsedGraceStart ?: CalendarDate(today.year, today.month, 1)
+            graceEndText = GracePeriodCalculator.endOfCalendarMonth(base).formatNumeric()
+            return@LaunchedEffect
+        }
         val days = parsedGraceDays ?: return@LaunchedEffect
         when (anchorInputMode) {
             GraceAnchorInputMode.START_DATE -> parsedGraceStart?.let { s ->
@@ -620,43 +638,51 @@ fun CreditCardEditorSheet(
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
-                                    Row(
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        FilterChip(
-                                            selected = anchorInputMode == GraceAnchorInputMode.START_DATE,
-                                            onClick = {
-                                                anchorInputMode = GraceAnchorInputMode.START_DATE
-                                                val days = parsedGraceDays ?: 120
-                                                parsedGraceEnd?.let { end ->
-                                                    graceStartText = end.plusDays(-days).formatNumeric()
-                                                }
-                                                AppTelemetry.logEvent("card_grace_anchor_changed", mapOf("mode" to "START_DATE"))
-                                            },
-                                            label = { Text("Старт грейса") },
-                                            modifier = Modifier.testTag("grace_anchor_start")
-                                        )
-                                        FilterChip(
-                                            selected = anchorInputMode == GraceAnchorInputMode.END_DATE,
-                                            onClick = {
-                                                anchorInputMode = GraceAnchorInputMode.END_DATE
-                                                val days = parsedGraceDays ?: 120
-                                                parsedGraceStart?.let { start ->
-                                                    graceEndText = start.plusDays(days).formatNumeric()
-                                                }
-                                                AppTelemetry.logEvent("card_grace_anchor_changed", mapOf("mode" to "END_DATE"))
-                                            },
-                                            label = { Text("Конец грейса (из банка)") },
-                                            modifier = Modifier.testTag("grace_anchor_end")
-                                        )
+                                    if (graceMode != GraceMode.CALENDAR_MONTH_END) {
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            FilterChip(
+                                                selected = anchorInputMode == GraceAnchorInputMode.START_DATE,
+                                                onClick = {
+                                                    anchorInputMode = GraceAnchorInputMode.START_DATE
+                                                    val days = parsedGraceDays ?: 120
+                                                    parsedGraceEnd?.let { end ->
+                                                        graceStartText = end.plusDays(-days).formatNumeric()
+                                                    }
+                                                    AppTelemetry.logEvent("card_grace_anchor_changed", mapOf("mode" to "START_DATE"))
+                                                },
+                                                label = { Text("Старт грейса") },
+                                                modifier = Modifier.testTag("grace_anchor_start")
+                                            )
+                                            FilterChip(
+                                                selected = anchorInputMode == GraceAnchorInputMode.END_DATE,
+                                                onClick = {
+                                                    anchorInputMode = GraceAnchorInputMode.END_DATE
+                                                    val days = parsedGraceDays ?: 120
+                                                    parsedGraceStart?.let { start ->
+                                                        graceEndText = start.plusDays(days).formatNumeric()
+                                                    }
+                                                    AppTelemetry.logEvent("card_grace_anchor_changed", mapOf("mode" to "END_DATE"))
+                                                },
+                                                label = { Text("Конец грейса (из банка)") },
+                                                modifier = Modifier.testTag("grace_anchor_end")
+                                            )
+                                        }
                                     }
 
-                                    val isStartMode = anchorInputMode == GraceAnchorInputMode.START_DATE
+                                    val isStartMode = graceMode == GraceMode.CALENDAR_MONTH_END || anchorInputMode == GraceAnchorInputMode.START_DATE
                                     OutlinedTextField(
                                         value = if (isStartMode) graceStartText else graceEndText,
                                         onValueChange = { value ->
-                                            if (isStartMode) {
+                                            if (graceMode == GraceMode.CALENDAR_MONTH_END) {
+                                                graceStartText = value
+                                                val parsed = CalendarDate.parseNumeric(value)
+                                                if (parsed != null) {
+                                                    graceEndText = GracePeriodCalculator.endOfCalendarMonth(parsed).formatNumeric()
+                                                }
+                                            } else if (isStartMode) {
                                                 graceStartText = value
                                                 val parsed = CalendarDate.parseNumeric(value)
                                                 val days = parsedGraceDays ?: 120
@@ -670,11 +696,11 @@ fun CreditCardEditorSheet(
                                         },
                                         label = {
                                             Text(
-                                                if (isStartMode) {
-                                                    if (graceMode == GraceMode.STATEMENT_BASED) "Начало расчётного цикла"
-                                                    else "Дата первой покупки"
-                                                } else {
-                                                    "Последний день без процентов"
+                                                when {
+                                                    graceMode == GraceMode.CALENDAR_MONTH_END -> "Месяц покупок / расхода"
+                                                    isStartMode && graceMode == GraceMode.STATEMENT_BASED -> "Начало расчётного цикла"
+                                                    isStartMode -> "Дата первой покупки"
+                                                    else -> "Последний день без процентов"
                                                 }
                                             )
                                         },
@@ -811,75 +837,98 @@ fun CreditCardEditorSheet(
                                                 }
                                             }
 
-                                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                items(listOf(55, 60, 110, 115, 120, 140, 180, 365)) { presetDays ->
-                                                    FilterChip(
-                                                        selected = graceDaysText == presetDays.toString(),
-                                                        onClick = {
-                                                            graceDaysText = presetDays.toString()
-                                                            parsedGraceStart?.let { start ->
-                                                                graceEndText = start.plusDays(presetDays).formatNumeric()
-                                                            }
-                                                        },
-                                                        label = { Text("$presetDays дн.") }
+                                            if (graceMode == GraceMode.CALENDAR_MONTH_END) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    color = MaterialTheme.colorScheme.surface,
+                                                    modifier = Modifier.fillMaxWidth()
+                                                ) {
+                                                    Text(
+                                                        text = "Беспроцентный период автоматически закрывается в последний день календарного месяца (28–31 числа). Если погасить долг полностью до конца месяца — 0%.",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        modifier = Modifier.padding(10.dp)
                                                     )
                                                 }
-                                            }
-
-                                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                                                OutlinedTextField(
-                                                    value = graceDaysText,
-                                                    onValueChange = { raw ->
-                                                        val digits = raw.filter(Char::isDigit)
-                                                        graceDaysText = digits
-                                                        val d = digits.toIntOrNull()?.coerceIn(15, 365)
-                                                        if (d != null && parsedGraceStart != null && anchorInputMode == GraceAnchorInputMode.START_DATE) {
-                                                            graceEndText = parsedGraceStart.plusDays(d).formatNumeric()
-                                                        }
-                                                    },
-                                                    label = { Text("Грейс, дней") },
-                                                    singleLine = true,
-                                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                                    modifier = Modifier.weight(1f)
-                                                )
                                                 OutlinedTextField(
                                                     value = minPayPercentText,
                                                     onValueChange = { minPayPercentText = it },
-                                                    label = { Text("Мин. платёж, %") },
+                                                    label = { Text("Обязательный платёж, %") },
                                                     singleLine = true,
                                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                                                    modifier = Modifier.weight(1f)
+                                                    modifier = Modifier.fillMaxWidth()
                                                 )
-                                            }
+                                            } else {
+                                                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                    items(listOf(55, 60, 110, 115, 120, 140, 180, 365)) { presetDays ->
+                                                        FilterChip(
+                                                            selected = graceDaysText == presetDays.toString(),
+                                                            onClick = {
+                                                                graceDaysText = presetDays.toString()
+                                                                parsedGraceStart?.let { start ->
+                                                                    graceEndText = start.plusDays(presetDays).formatNumeric()
+                                                                }
+                                                            },
+                                                            label = { Text("$presetDays дн.") }
+                                                        )
+                                                    }
+                                                }
 
-                                            if (graceMode == GraceMode.STATEMENT_BASED) {
                                                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                                                     OutlinedTextField(
-                                                        value = statementDayText,
-                                                        onValueChange = { statementDayText = it.filter(Char::isDigit) },
-                                                        label = { Text("День выписки") },
+                                                        value = graceDaysText,
+                                                        onValueChange = { raw ->
+                                                            val digits = raw.filter(Char::isDigit)
+                                                            graceDaysText = digits
+                                                            val d = digits.toIntOrNull()?.coerceIn(15, 365)
+                                                            if (d != null && parsedGraceStart != null && anchorInputMode == GraceAnchorInputMode.START_DATE) {
+                                                                graceEndText = parsedGraceStart.plusDays(d).formatNumeric()
+                                                            }
+                                                        },
+                                                        label = { Text("Грейс, дней") },
                                                         singleLine = true,
                                                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                                         modifier = Modifier.weight(1f)
                                                     )
                                                     OutlinedTextField(
-                                                        value = paymentWindowText,
-                                                        onValueChange = { paymentWindowText = it.filter(Char::isDigit) },
-                                                        label = { Text("Дней на оплату") },
+                                                        value = minPayPercentText,
+                                                        onValueChange = { minPayPercentText = it },
+                                                        label = { Text("Мин. платёж, %") },
                                                         singleLine = true,
-                                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                                         modifier = Modifier.weight(1f)
                                                     )
                                                 }
-                                            } else {
-                                                OutlinedTextField(
-                                                    value = minPayDayText,
-                                                    onValueChange = { minPayDayText = it.filter(Char::isDigit) },
-                                                    label = { Text("День ежемесячного мин. платежа (1–31)") },
-                                                    singleLine = true,
-                                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                                    modifier = Modifier.fillMaxWidth()
-                                                )
+
+                                                if (graceMode == GraceMode.STATEMENT_BASED) {
+                                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                                                        OutlinedTextField(
+                                                            value = statementDayText,
+                                                            onValueChange = { statementDayText = it.filter(Char::isDigit) },
+                                                            label = { Text("День выписки") },
+                                                            singleLine = true,
+                                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                                            modifier = Modifier.weight(1f)
+                                                        )
+                                                        OutlinedTextField(
+                                                            value = paymentWindowText,
+                                                            onValueChange = { paymentWindowText = it.filter(Char::isDigit) },
+                                                            label = { Text("Дней на оплату") },
+                                                            singleLine = true,
+                                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                                            modifier = Modifier.weight(1f)
+                                                        )
+                                                    }
+                                                } else {
+                                                    OutlinedTextField(
+                                                        value = minPayDayText,
+                                                        onValueChange = { minPayDayText = it.filter(Char::isDigit) },
+                                                        label = { Text("День ежемесячного мин. платежа (1–31)") },
+                                                        singleLine = true,
+                                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                                        modifier = Modifier.fillMaxWidth()
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -967,7 +1016,7 @@ fun CreditCardEditorSheet(
     }
 
     if (showGraceDatePicker) {
-        val isStartMode = anchorInputMode == GraceAnchorInputMode.START_DATE
+        val isStartMode = graceMode == GraceMode.CALENDAR_MONTH_END || anchorInputMode == GraceAnchorInputMode.START_DATE
         val currentPickerDate = if (isStartMode) {
             parsedGraceStart ?: today
         } else {
@@ -977,13 +1026,19 @@ fun CreditCardEditorSheet(
             initialDate = currentPickerDate,
             onDismiss = { showGraceDatePicker = false },
             onDateSelected = { picked ->
-                val days = parsedGraceDays ?: 120
-                if (isStartMode) {
-                    graceStartText = picked.formatNumeric()
-                    graceEndText = picked.plusDays(days).formatNumeric()
+                if (graceMode == GraceMode.CALENDAR_MONTH_END) {
+                    val monthStart = CalendarDate(picked.year, picked.month, 1)
+                    graceStartText = monthStart.formatNumeric()
+                    graceEndText = GracePeriodCalculator.endOfCalendarMonth(monthStart).formatNumeric()
                 } else {
-                    graceEndText = picked.formatNumeric()
-                    graceStartText = picked.plusDays(-days).formatNumeric()
+                    val days = parsedGraceDays ?: 120
+                    if (isStartMode) {
+                        graceStartText = picked.formatNumeric()
+                        graceEndText = picked.plusDays(days).formatNumeric()
+                    } else {
+                        graceEndText = picked.formatNumeric()
+                        graceStartText = picked.plusDays(-days).formatNumeric()
+                    }
                 }
                 showGraceDatePicker = false
             }

@@ -13,9 +13,12 @@ import com.example.data.local.AccountEntity
 import com.example.data.local.AccountType
 import com.example.data.local.CategoryEntity
 import com.example.data.local.CreditCardEntity
+import com.example.data.local.DepositEntity
 import com.example.data.local.TransactionEntity
 import com.example.data.local.TransactionType
 import com.example.domain.CalendarDate
+import com.example.domain.DepositCalculator
+import com.example.domain.DepositProductType
 import com.example.domain.GraceMode
 import com.example.domain.GracePeriodCalculator
 import com.example.telemetry.AppTelemetry
@@ -25,7 +28,9 @@ import com.example.ui.AnalyticsSnapshot
 import com.example.ui.BalanceUiState
 import com.example.ui.CategoryBreakdown
 import com.example.ui.QuickAddPrefill
+import com.example.ui.components.DepositEditorSheet
 import com.example.ui.components.QuickTransactionSheet
+import com.example.ui.components.SavingsMovementDialog
 import com.example.ui.screens.AccountsSettingsScreen
 import com.example.ui.screens.AnalyticsScreen
 import com.example.ui.screens.CarouselScreen
@@ -426,5 +431,109 @@ class FinnaceComposeUiRobolectricTest {
         composeRule.onNodeWithTag("check_updates_btn").performClick()
         composeRule.waitForIdle()
         assertTrue(checkClicked)
+    }
+
+    @Test
+    fun depositEditorSheet_showsProductTypesFirst_noOwnerField_no2YearPreset_andSavesSavingsMinBalance() {
+        var saved: DepositEntity? = null
+        composeRule.setContent {
+            BalanceTheme {
+                DepositEditorSheet(
+                    existingDeposit = null,
+                    onDismiss = {},
+                    onSave = { saved = it }
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // First question: 3 product-type choices exist
+        composeRule.onNodeWithTag("product_type_DEPOSIT").assertIsDisplayed()
+        composeRule.onNodeWithTag("product_type_SAVINGS_DAILY").assertIsDisplayed()
+        composeRule.onNodeWithTag("product_type_SAVINGS_MIN_BALANCE").assertIsDisplayed()
+
+        // Owner field and >1 year preset must NOT exist
+        composeRule.onNodeWithTag("deposit_owner_input").assertDoesNotExist()
+        composeRule.onNodeWithText("Кто / владелец").assertDoesNotExist()
+        composeRule.onNodeWithText("Срок 2 года").assertDoesNotExist()
+
+        // Days-only manual term input exists for DEPOSIT
+        composeRule.onNodeWithTag("deposit_term_days_input").performScrollTo().assertIsDisplayed()
+
+        // Switch to SAVINGS_MIN_BALANCE -> shows payout day & promo switch, hides term-in-days
+        composeRule.onNodeWithTag("product_type_SAVINGS_MIN_BALANCE").performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("deposit_term_days_input").assertDoesNotExist()
+        composeRule.onNodeWithTag("savings_payout_day_input").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("savings_promo_switch").performScrollTo().assertIsDisplayed()
+
+        composeRule.onNodeWithTag("deposit_amount_input").performScrollTo().performTextInput("100000")
+        composeRule.onNodeWithTag("savings_promo_switch").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("savings_promo_rate_input").performScrollTo().assertIsDisplayed()
+
+        composeRule.onNodeWithTag("deposit_save_btn").performScrollTo().assertIsEnabled().performClick()
+        composeRule.waitForIdle()
+
+        assertTrue("Expected savings entity to be saved", saved != null)
+        assertEquals(DepositProductType.SAVINGS_MIN_BALANCE.storageKey, saved!!.productType)
+        assertEquals("", saved!!.ownerLabel)
+        assertEquals(10_000_000L, saved!!.principalKopecks)
+        assertEquals(2100, saved!!.promoRateBps)
+    }
+
+    @Test
+    fun savingsMovementDialog_minBalanceWithdrawal_displaysLiveInterestLossWarning() {
+        val today = CalendarDate(2026, 3, 15)
+        val savings = DepositEntity(
+            id = 1L,
+            bankName = "Сбер",
+            title = "Накопительный счёт",
+            principalKopecks = 10_000_000L, // 100 000 ₽
+            annualRateBps = 1800,
+            startEpochDay = CalendarDate(2026, 3, 1).toEpochDay(),
+            endEpochDay = CalendarDate(2026, 3, 31).toEpochDay(),
+            productType = DepositProductType.SAVINGS_MIN_BALANCE.storageKey,
+            payoutDay = 31
+        )
+        val calc = DepositCalculator.calculate(savings, today)
+        val uiState = BalanceUiState(
+            isLoading = false,
+            today = today,
+            deposits = listOf(calc),
+            totalDepositsKopecks = savings.principalKopecks,
+            projectedDepositProfitKopecks = calc.projectedProfitKopecks
+        )
+        var confirmedDelta = 0L
+
+        composeRule.setContent {
+            BalanceTheme {
+                CarouselScreen(
+                    uiState = uiState,
+                    initialSubTab = 2,
+                    onPayCreditCard = { _, _, _ -> },
+                    onMarkMinPaymentMade = {},
+                    onSaveCreditCard = { _, _, _, _, _, _, _, _, _, _, _, _, _, _ -> },
+                    onDeleteCreditCard = {},
+                    onSaveDeposit = {},
+                    onToggleDepositClosed = { _, _ -> },
+                    onDeleteDeposit = {},
+                    onAddSavingsMovement = { _, delta, _, _ -> confirmedDelta = delta }
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("savings_withdraw_btn_1").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("savings_movement_amount_input").performScrollTo().performTextInput("30000")
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("savings_min_balance_warning").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("savings_movement_confirm_btn").performScrollTo().assertIsEnabled().performClick()
+        composeRule.waitForIdle()
+        assertEquals(-3_000_000L, confirmedDelta)
     }
 }

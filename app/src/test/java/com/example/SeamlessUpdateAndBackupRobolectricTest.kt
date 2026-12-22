@@ -14,6 +14,7 @@ import com.example.data.local.TransactionType
 import com.example.data.repository.FinanceRepository
 import com.example.domain.CalendarDate
 import com.example.domain.DepositPayoutMode
+import com.example.domain.DepositProductType
 import com.example.domain.GraceMode
 import com.example.notifications.PackageUpdateAndBootReceiver
 import com.example.telemetry.AppTelemetry
@@ -158,15 +159,33 @@ class SeamlessUpdateAndBackupRobolectricTest {
                 payoutMode = DepositPayoutMode.MONTHLY_CAPITALIZATION.storageKey
             )
         )
+        repo.saveDeposit(
+            DepositEntity(
+                bankName = "Т-Банк",
+                title = "Накопительный счёт",
+                principalKopecks = 10_000_000L,
+                annualRateBps = 1500,
+                startEpochDay = today.toEpochDay(),
+                endEpochDay = today.plusMonths(1).toEpochDay(),
+                productType = DepositProductType.SAVINGS_DAILY.storageKey,
+                payoutDay = 31,
+                promoRateBps = 2100,
+                promoEndEpochDay = today.plusDays(60).toEpochDay(),
+                capitalizationEnabled = true
+            )
+        )
+        val savingsId = repo.deposits.first().first { it.productType == DepositProductType.SAVINGS_DAILY.storageKey }.id
+        assertTrue(repo.addSavingsMovement(savingsId, 5_000_000L, today.toEpochDay(), "Зарплата"))
         repo.setCreditRemindersEnabled(false)
 
         // Export full JSON backup
         val json = repo.exportBackupJson()
         val decoded = BackupCodec.decode(json).getOrThrow()
-        assertEquals(2, decoded.schemaVersion)
+        assertEquals(3, decoded.schemaVersion)
         assertEquals(2, decoded.accounts.size)
         assertEquals(1, decoded.creditCards.size)
-        assertEquals(1, decoded.deposits.size)
+        assertEquals(2, decoded.deposits.size)
+        assertEquals(1, decoded.savingsMovements.size)
         assertEquals(1, decoded.transactions.size)
         assertFalse(decoded.creditRemindersEnabled)
 
@@ -191,9 +210,18 @@ class SeamlessUpdateAndBackupRobolectricTest {
             assertEquals("Мин. платёж по ОТП", restoredTx.note)
             assertEquals(card.accountId, restoredTx.prevCardAccountId)
 
-            val restoredDeposit = freshDb.depositDao().getAllDepositsOnce().single()
-            assertEquals("ВТБ Вклад", restoredDeposit.title)
+            val restoredDeposits = freshDb.depositDao().getAllDepositsOnce()
+            assertEquals(2, restoredDeposits.size)
+            val restoredSavings = restoredDeposits.first { it.productType == DepositProductType.SAVINGS_DAILY.storageKey }
+            assertEquals(15_000_000L, restoredSavings.principalKopecks)
+            assertEquals(2100, restoredSavings.promoRateBps)
+            assertEquals(1, freshDb.savingsMovementDao().getAllMovementsOnce().size)
             assertFalse(prefs.preferencesFlow.first().creditRemindersEnabled)
+
+            // Verify deleting a savings movement rolls back the account balance atomically
+            val mvId = freshDb.savingsMovementDao().getAllMovementsOnce().single().id
+            assertTrue(freshRepo.deleteSavingsMovement(mvId))
+            assertEquals(10_000_000L, freshDb.depositDao().getById(restoredSavings.id)?.principalKopecks)
 
             assertTrue(telemetrySink.events.any { it.name == "backup_exported" })
             assertTrue(telemetrySink.events.any { it.name == "backup_restored" })
@@ -252,6 +280,76 @@ class SeamlessUpdateAndBackupRobolectricTest {
         assertFalse(FinnaceApplication.hasValidApiKey("YOUR_APPMETRICA_API_KEY"))
         assertFalse(FinnaceApplication.hasValidApiKey("placeholder_key"))
         assertTrue(FinnaceApplication.hasValidApiKey("12345678-1234-1234-1234-1234567890ab"))
+    }
+
+    @Test
+    fun roomMigration2To3_preservesDepositsAndCreatesSavingsMovementsTable() {
+        val dbName = "migration_2_3_test.db"
+        context.deleteDatabase(dbName)
+        val helper = androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory().create(
+            androidx.sqlite.db.SupportSQLiteOpenHelper.Configuration.builder(context)
+                .name(dbName)
+                .callback(object : androidx.sqlite.db.SupportSQLiteOpenHelper.Callback(2) {
+                    override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                        db.execSQL(
+                            """
+                            CREATE TABLE IF NOT EXISTS deposits (
+                                id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                                bankName TEXT NOT NULL,
+                                title TEXT NOT NULL,
+                                ownerLabel TEXT NOT NULL,
+                                principalKopecks INTEGER NOT NULL,
+                                annualRateBps INTEGER NOT NULL,
+                                startEpochDay INTEGER NOT NULL,
+                                endEpochDay INTEGER NOT NULL,
+                                payoutMode TEXT NOT NULL,
+                                note TEXT NOT NULL,
+                                notify7Days INTEGER NOT NULL,
+                                notify3Days INTEGER NOT NULL,
+                                notify1Day INTEGER NOT NULL,
+                                notifyOnDay INTEGER NOT NULL,
+                                isClosed INTEGER NOT NULL
+                            )
+                            """.trimIndent()
+                        )
+                        db.execSQL(
+                            """
+                            INSERT INTO deposits (id, bankName, title, ownerLabel, principalKopecks, annualRateBps, startEpochDay, endEpochDay, payoutMode, note, notify7Days, notify3Days, notify1Day, notifyOnDay, isClosed)
+                            VALUES (7, 'Сбер', 'Старый вклад', 'Я', 10000000, 1900, 20000, 20180, 'END_OF_TERM', '', 1, 1, 1, 1, 0)
+                            """.trimIndent()
+                        )
+                    }
+
+                    override fun onUpgrade(
+                        db: androidx.sqlite.db.SupportSQLiteDatabase,
+                        oldVersion: Int,
+                        newVersion: Int
+                    ) = Unit
+                })
+                .build()
+        )
+        try {
+            val rawDb = helper.writableDatabase
+            AppDatabase.MIGRATION_2_3.migrate(rawDb)
+
+            rawDb.query("SELECT productType, payoutDay, promoRateBps, capitalizationEnabled FROM deposits WHERE id = 7").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals("DEPOSIT", cursor.getString(0))
+                assertEquals(1, cursor.getInt(1))
+                assertTrue(cursor.isNull(2))
+                assertEquals(1, cursor.getInt(3))
+            }
+            rawDb.execSQL(
+                "INSERT INTO savings_movements (depositId, amountDeltaKopecks, epochDay, note, createdAt) VALUES (7, 500000, 20010, 'Тест', 123456)"
+            )
+            rawDb.query("SELECT COUNT(*) FROM savings_movements WHERE depositId = 7").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals(1, cursor.getInt(0))
+            }
+        } finally {
+            helper.close()
+            context.deleteDatabase(dbName)
+        }
     }
 }
 

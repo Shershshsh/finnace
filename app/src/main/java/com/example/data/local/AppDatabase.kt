@@ -13,9 +13,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         CategoryEntity::class,
         TransactionEntity::class,
         CreditCardEntity::class,
-        DepositEntity::class
+        DepositEntity::class,
+        SavingsMovementEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -24,6 +25,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun transactionDao(): TransactionDao
     abstract fun creditCardDao(): CreditCardDao
     abstract fun depositDao(): DepositDao
+    abstract fun savingsMovementDao(): SavingsMovementDao
 
     companion object {
         val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -33,6 +35,28 @@ abstract class AppDatabase : RoomDatabase() {
                 db.execSQL("ALTER TABLE transactions ADD COLUMN prevCardGraceStartEpochDay INTEGER")
                 db.execSQL("ALTER TABLE transactions ADD COLUMN prevCardMinPayChanged INTEGER NOT NULL DEFAULT 0")
                 db.execSQL("ALTER TABLE transactions ADD COLUMN prevCardMinPayEpochDay INTEGER")
+            }
+        }
+
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE deposits ADD COLUMN productType TEXT NOT NULL DEFAULT 'DEPOSIT'")
+                db.execSQL("ALTER TABLE deposits ADD COLUMN payoutDay INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE deposits ADD COLUMN promoRateBps INTEGER")
+                db.execSQL("ALTER TABLE deposits ADD COLUMN promoEndEpochDay INTEGER")
+                db.execSQL("ALTER TABLE deposits ADD COLUMN capitalizationEnabled INTEGER NOT NULL DEFAULT 1")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS savings_movements (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        depositId INTEGER NOT NULL,
+                        amountDeltaKopecks INTEGER NOT NULL,
+                        epochDay INTEGER NOT NULL,
+                        note TEXT NOT NULL,
+                        createdAt INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
             }
         }
 
@@ -46,7 +70,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "balance_finance.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { INSTANCE = it }
             }

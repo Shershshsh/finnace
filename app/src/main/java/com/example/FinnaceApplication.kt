@@ -3,11 +3,14 @@ package com.example
 import android.app.ActivityManager
 import android.app.Application
 import android.content.Context
+import android.database.sqlite.SQLiteDatabase
 import android.os.Build
 import android.os.Process
 import com.example.telemetry.AppTelemetry
 import io.appmetrica.analytics.AppMetrica
 import io.appmetrica.analytics.AppMetricaConfig
+import java.io.File
+import java.io.FileInputStream
 
 class FinnaceApplication : Application() {
 
@@ -42,6 +45,8 @@ class FinnaceApplication : Application() {
         }
 
         runCatching {
+            ensureAppMetricaAutoInappSchema(this)
+
             val builder = AppMetricaConfig.newConfigBuilder(rawKey)
                 .withAppVersion(BuildConfig.VERSION_NAME)
                 .withCrashReporting(true)
@@ -98,6 +103,10 @@ class FinnaceApplication : Application() {
     }
 
     companion object {
+        private val SQLITE3_HEADER = "SQLite format 3\u0000".toByteArray(Charsets.US_ASCII)
+        internal const val APPMETRICA_DB_RELATIVE_DIR = "appmetrica/analytics/db"
+        internal const val APPMETRICA_AUTO_INAPP_DB = "auto_inapp.db"
+
         internal fun hasValidApiKey(rawKey: String): Boolean {
             val trimmed = rawKey.trim()
             return trimmed.isNotEmpty() &&
@@ -115,6 +124,61 @@ class FinnaceApplication : Application() {
             }
             return processName.isNullOrBlank() || processName == context.packageName
         }
+
+        /**
+         * Workaround for an internal AppMetrica 8.6.0 migration bug:
+         * On first launch (last_migration_api_level < 116), AppMetrica's migration
+         * opens `no_backup/appmetrica/analytics/db/auto_inapp.db` with a no-op onCreate script
+         * and immediately executes `SELECT * FROM binary_data WHERE data_key = ?`, causing native
+         * libsqlite to emit `E/SQLiteLog: (1) no such table: binary_data`.
+         *
+         * Only this exact database file is touched, and if an existing file does not begin with
+         * the 16-byte SQLite 3 magic header, it is removed before opening so SQLite never logs
+         * `file is not a database`.
+         */
+        internal fun ensureAppMetricaAutoInappSchema(
+            context: Context,
+            targetVersion: Int = runCatching { AppMetrica.getLibraryApiLevel() }
+                .getOrDefault(116)
+                .coerceAtLeast(1)
+        ) {
+            runCatching {
+                val noBackupDir = context.noBackupFilesDir ?: return
+                val dbDir = File(noBackupDir, APPMETRICA_DB_RELATIVE_DIR)
+                if (!dbDir.exists() && !dbDir.mkdirs()) return
+                val dbFile = File(dbDir, APPMETRICA_AUTO_INAPP_DB)
+
+                if (dbFile.exists() && !hasSqlite3Header(dbFile)) {
+                    deleteSqliteFileGroup(dbFile)
+                }
+
+                SQLiteDatabase.openOrCreateDatabase(dbFile, null).use { db ->
+                    db.execSQL(
+                        "CREATE TABLE IF NOT EXISTS binary_data (data_key TEXT PRIMARY KEY, value BLOB)"
+                    )
+                    if (db.version < targetVersion) {
+                        db.version = targetVersion
+                    }
+                }
+            }
+        }
+
+        internal fun hasSqlite3Header(file: File): Boolean {
+            if (!file.isFile || file.length() < SQLITE3_HEADER.size) return false
+            val header = ByteArray(SQLITE3_HEADER.size)
+            val bytesRead = runCatching {
+                FileInputStream(file).use { input -> input.read(header) }
+            }.getOrDefault(-1)
+            return bytesRead == SQLITE3_HEADER.size && header.contentEquals(SQLITE3_HEADER)
+        }
+
+        private fun deleteSqliteFileGroup(dbFile: File) {
+            dbFile.delete()
+            File("${dbFile.path}-journal").delete()
+            File("${dbFile.path}-wal").delete()
+            File("${dbFile.path}-shm").delete()
+        }
     }
 }
+
 

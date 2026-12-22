@@ -1,0 +1,6 @@
+{
+  "name": "finnace",
+  "description": "Минималистичный персональный финансовый помощник с точным учётом доходов и расходов, кредитной каруселью, контролем вкладов и аналитикой.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

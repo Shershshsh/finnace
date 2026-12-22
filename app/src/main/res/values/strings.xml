@@ -1,0 +1,12 @@
+<resources>
+    <string name="app_name">finnace</string>
+    <string name="nav_overview">Обзор</string>
+    <string name="nav_carousel">Карусель</string>
+    <string name="nav_analytics">Аналитика</string>
+    <string name="nav_accounts">Счета</string>
+    <string name="action_add_transaction">Добавить операцию</string>
+    <string name="notif_channel_credit_name">Платежи по кредиткам</string>
+    <string name="notif_channel_credit_desc">Напоминания о минимальных платежах и окончании беспроцентного периода</string>
+    <string name="notif_channel_deposit_name">Сроки вкладов</string>
+    <string name="notif_channel_deposit_desc">Уведомления о ключевых датах закрытия вкладов</string>
+</resources>

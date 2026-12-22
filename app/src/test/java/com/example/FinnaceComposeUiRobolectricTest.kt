@@ -1,0 +1,378 @@
+package com.example
+
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
+import com.example.data.local.AccountEntity
+import com.example.data.local.AccountType
+import com.example.data.local.CategoryEntity
+import com.example.data.local.CreditCardEntity
+import com.example.data.local.TransactionEntity
+import com.example.data.local.TransactionType
+import com.example.domain.CalendarDate
+import com.example.domain.GraceMode
+import com.example.domain.GracePeriodCalculator
+import com.example.telemetry.AppTelemetry
+import com.example.telemetry.RecordingTelemetrySink
+import com.example.ui.AnalyticsPeriod
+import com.example.ui.AnalyticsSnapshot
+import com.example.ui.BalanceUiState
+import com.example.ui.CategoryBreakdown
+import com.example.ui.QuickAddPrefill
+import com.example.ui.components.QuickTransactionSheet
+import com.example.ui.screens.AnalyticsScreen
+import com.example.ui.screens.CarouselScreen
+import com.example.ui.screens.OverviewScreen
+import com.example.ui.theme.BalanceTheme
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36], qualifiers = "w411dp-h915dp-xxhdpi")
+class FinnaceComposeUiRobolectricTest {
+
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    private lateinit var telemetrySink: RecordingTelemetrySink
+
+    @Before
+    fun setUp() {
+        telemetrySink = RecordingTelemetrySink()
+        AppTelemetry.setSinkForTesting(telemetrySink)
+    }
+
+    @After
+    fun tearDown() {
+        AppTelemetry.resetSink()
+    }
+
+    @Test
+    fun quickTransactionSheet_keypadExpressionAndYesterdayDate_submitsExactAmount() {
+        val today = CalendarDate(2026, 12, 21)
+        val accounts = listOf(
+            AccountEntity(
+                id = 1L,
+                name = "Сбер Дебет",
+                bankName = "Сбер",
+                type = AccountType.DEBIT,
+                balanceKopecks = 5_000_000L,
+                colorHex = 0xFF16A34AL
+            )
+        )
+        val categories = listOf(
+            CategoryEntity(
+                id = 10L,
+                name = "Продукты",
+                type = TransactionType.EXPENSE,
+                iconKey = "groceries",
+                colorHex = 0xFF10B981L
+            )
+        )
+
+        var submittedAmount = -1L
+        var submittedDate: CalendarDate? = null
+
+        composeRule.setContent {
+            BalanceTheme {
+                QuickTransactionSheet(
+                    accounts = accounts,
+                    categories = categories,
+                    prefill = QuickAddPrefill(type = TransactionType.EXPENSE, sourceAccountId = 1L, categoryId = 10L),
+                    today = today,
+                    onDismiss = {},
+                    onRequestCreateAccount = {},
+                    onSubmit = { _, _, amount, _, _, _, date, _ ->
+                        submittedAmount = amount
+                        submittedDate = date
+                    }
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Enter 1250+50 = 1300 ₽ via keypad
+        listOf("1", "2", "5", "0", "+", "5", "0").forEach { key ->
+            composeRule.onNodeWithTag("keypad_$key").performScrollTo().performClick()
+        }
+        composeRule.onNodeWithTag("tx_date_yesterday").performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("quick_add_submit_btn").performScrollTo().assertIsEnabled().performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(130_000L, submittedAmount)
+        assertEquals(CalendarDate(2026, 12, 20), submittedDate)
+        assertTrue(
+            telemetrySink.events.any {
+                it.name == "tx_date_selected" &&
+                    it.params["source"] == "yesterday" &&
+                    it.params["date"] == "20.12.2026"
+            }
+        )
+    }
+
+    @Test
+    fun quickTransactionSheet_zeroAmount_showsValidationHintAndDisablesSubmit() {
+        val today = CalendarDate(2026, 12, 21)
+        val accounts = listOf(
+            AccountEntity(
+                id = 1L,
+                name = "Т-Банк",
+                bankName = "Т-Банк",
+                type = AccountType.DEBIT,
+                balanceKopecks = 1_000_000L,
+                colorHex = 0xFFF59E0BL
+            )
+        )
+        composeRule.setContent {
+            BalanceTheme {
+                QuickTransactionSheet(
+                    accounts = accounts,
+                    categories = emptyList(),
+                    prefill = QuickAddPrefill(type = TransactionType.EXPENSE, sourceAccountId = 1L),
+                    today = today,
+                    onDismiss = {},
+                    onRequestCreateAccount = {},
+                    onSubmit = { _, _, _, _, _, _, _, _ -> }
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("keypad_0").performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("Сумма должна быть больше 0 ₽").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("quick_add_submit_btn").performScrollTo().assertIsNotEnabled()
+    }
+
+    @Test
+    fun overviewScreen_transferSearchByTargetBank_andEditDialogTrigger() {
+        val today = CalendarDate(2026, 12, 21)
+        val sber = AccountEntity(
+            id = 1L,
+            name = "Сбер Дебет",
+            bankName = "Сбер",
+            type = AccountType.DEBIT,
+            balanceKopecks = 100_000L,
+            colorHex = 0xFF16A34AL
+        )
+        val tbank = AccountEntity(
+            id = 2L,
+            name = "Т-Банк Black",
+            bankName = "Т-Банк",
+            type = AccountType.DEBIT,
+            balanceKopecks = 50_000L,
+            colorHex = 0xFFF59E0BL
+        )
+        val transferTx = TransactionEntity(
+            id = 10L,
+            type = TransactionType.TRANSFER,
+            amountKopecks = 50_000L,
+            accountId = sber.id,
+            targetAccountId = tbank.id,
+            categoryId = null,
+            timestampMillis = today.toLocalMillisAtHour(12),
+            note = "Перевод себе"
+        )
+        val uiState = BalanceUiState(
+            isLoading = false,
+            today = today,
+            activeAccounts = listOf(sber, tbank),
+            allAccounts = listOf(sber, tbank),
+            transactions = listOf(transferTx),
+            ownFundsKopecks = 150_000L,
+            totalCreditDebtKopecks = 500_000L,
+            netWorthKopecks = -350_000L
+        )
+
+        var editedTxId: Long? = null
+
+        composeRule.setContent {
+            BalanceTheme {
+                OverviewScreen(
+                    uiState = uiState,
+                    onQuickAddClick = {},
+                    onAddAccountClick = {},
+                    onOpenScheduleClick = {},
+                    onEditTransaction = { editedTxId = it.id },
+                    onDeleteTransaction = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Hero net worth renders negative balance
+        composeRule.onNodeWithTag("hero_net_worth_text").assertIsDisplayed()
+
+        // Search by target bank name ("Т-Банк") matches the transfer row
+        composeRule.onNodeWithTag("overview_search_toggle").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("overview_search_input").performTextInput("Т-Банк")
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("tx_row_10").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        // Tap "Изменить" inside the detail dialog
+        composeRule.onNodeWithTag("tx_edit_confirm_btn").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(10L, editedTxId)
+    }
+
+    @Test
+    fun carouselScreen_activeCreditCardInGrace_andSubTabSwitchLogsTelemetry() {
+        val today = CalendarDate(2026, 12, 21)
+        val card = CreditCardEntity(
+            id = 1L,
+            accountId = 5L,
+            bankName = "ОТП Банк",
+            cardName = "120 дней без %",
+            creditLimitKopecks = 10_000_000L,
+            currentDebtKopecks = 2_000_000L,
+            graceMode = GraceMode.STATEMENT_BASED.storageKey,
+            graceDays = 120,
+            statementDay = 1,
+            paymentPeriodDays = 20,
+            graceStartEpochDay = CalendarDate(2026, 12, 1).toEpochDay(),
+            minPaymentDay = 20,
+            minPaymentPercentBps = 300
+        )
+        val status = GracePeriodCalculator.calculateCardStatus(card, today)
+        val uiState = BalanceUiState(
+            isLoading = false,
+            today = today,
+            creditCards = listOf(status)
+        )
+
+        composeRule.setContent {
+            BalanceTheme {
+                CarouselScreen(
+                    uiState = uiState,
+                    onPayCreditCard = { _, _, _ -> },
+                    onMarkMinPaymentMade = {},
+                    onSaveCreditCard = { _, _, _, _, _, _, _, _, _, _, _, _, _, _ -> },
+                    onDeleteCreditCard = {},
+                    onSaveDeposit = {},
+                    onToggleDepositClosed = { _, _ -> },
+                    onDeleteDeposit = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("credit_card_item_1").assertIsDisplayed()
+        composeRule.onNodeWithText("В грейсе").assertIsDisplayed()
+        composeRule.onNodeWithText("Просрочено").assertDoesNotExist()
+
+        composeRule.onNodeWithTag("carousel_subtab_1").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("carousel_subtab_2").performClick()
+        composeRule.waitForIdle()
+
+        val subtabEvents = telemetrySink.events.filter { it.name == "carousel_subtab_selected" }
+        assertEquals(2, subtabEvents.size)
+        assertEquals("График", subtabEvents[0].params["label"])
+        assertEquals("Вклады", subtabEvents[1].params["label"])
+    }
+
+    @Test
+    fun analyticsScreen_futureOffsetEnabled_andDeletedCategoryDrillDownWorks() {
+        val today = CalendarDate(2026, 12, 21)
+        val acc = AccountEntity(
+            id = 1L,
+            name = "Озон",
+            bankName = "Озон Банк",
+            type = AccountType.DEBIT,
+            balanceKopecks = 300_000L,
+            colorHex = 0xFF2563EBL
+        )
+        // Transaction references deleted categoryId = 999L (not present in uiState.categories)
+        val orphanCatTx = TransactionEntity(
+            id = 77L,
+            type = TransactionType.EXPENSE,
+            amountKopecks = 85_000L,
+            accountId = acc.id,
+            targetAccountId = null,
+            categoryId = 999L,
+            timestampMillis = today.toLocalMillisAtHour(15),
+            note = "Покупка без категории"
+        )
+        val snapshot = AnalyticsSnapshot(
+            period = AnalyticsPeriod.MONTH,
+            periodLabel = "Декабрь 2026",
+            startDate = CalendarDate(2026, 12, 1),
+            endDate = CalendarDate(2026, 12, 31),
+            totalIncomeKopecks = 0L,
+            totalExpenseKopecks = 85_000L,
+            netDeltaKopecks = -85_000L,
+            savingsRatePercent = 0,
+            expenseByCategory = listOf(
+                CategoryBreakdown(
+                    category = null,
+                    title = "Без категории",
+                    iconKey = "category",
+                    colorHex = 0xFF64748BL,
+                    amountKopecks = 85_000L,
+                    sharePercent = 100f,
+                    transactionCount = 1
+                )
+            ),
+            incomeByCategory = emptyList(),
+            expenseByAccount = emptyList(),
+            barSeries = emptyList(),
+            periodTransactions = listOf(orphanCatTx)
+        )
+        val uiState = BalanceUiState(
+            isLoading = false,
+            today = today,
+            activeAccounts = listOf(acc),
+            allAccounts = listOf(acc),
+            categories = emptyList(), // 999L deleted!
+            transactions = listOf(orphanCatTx),
+            analyticsPeriod = AnalyticsPeriod.MONTH,
+            analyticsOffset = 0,
+            maxAnalyticsOffset = 2,
+            analytics = snapshot
+        )
+
+        var shiftedDelta = 0
+
+        composeRule.setContent {
+            BalanceTheme {
+                AnalyticsScreen(
+                    uiState = uiState,
+                    onSelectPeriod = {},
+                    onShiftPeriod = { shiftedDelta = it }
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Forward arrow is enabled because maxAnalyticsOffset = 2 > 0
+        composeRule.onNodeWithTag("analytics_next_period").assertIsEnabled().performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, shiftedDelta)
+
+        // Clicking "Без категории" expands drill-down and reveals the deleted-category transaction note!
+        composeRule.onNodeWithTag("analytics_cat_row_0").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Покупка без категории", substring = true).assertIsDisplayed()
+        assertTrue(telemetrySink.events.any { it.name == "analytics_category_drilldown" })
+    }
+}

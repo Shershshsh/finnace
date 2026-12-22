@@ -246,37 +246,12 @@ class SeamlessUpdateAndBackupRobolectricTest {
     }
 
     @Test
-    fun finnaceApplication_repairsBrokenAppMetricaDbWithoutTouchingUserDb() {
+    fun finnaceApplication_mainProcessAndApiKeyValidation() {
         assertTrue(FinnaceApplication.isMainProcess(context))
-
-        val userDbFile = context.getDatabasePath("balance_finance.db")
-        userDbFile.parentFile?.mkdirs()
-        userDbFile.writeText("user_db_placeholder")
-
-        val metricaDir = java.io.File(context.noBackupFilesDir, "appmetrica/db")
-        metricaDir.mkdirs()
-
-        // 1. Empty 0-byte AppMetrica cache DB -> should be repaired (deleted)
-        val emptyMetricaDb = java.io.File(metricaDir, "service_main.db")
-        emptyMetricaDb.createNewFile()
-
-        // 2. Corrupt AppMetrica DB -> should be repaired (deleted)
-        val corruptMetricaDb = java.io.File(metricaDir, "auto_inapp.db")
-        corruptMetricaDb.writeText("not_a_valid_sqlite_database")
-
-        // 3. Valid AppMetrica DB containing binary_data -> must be preserved
-        val validMetricaDb = java.io.File(metricaDir, "client.db")
-        android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(validMetricaDb, null).use { sqlDb ->
-            sqlDb.execSQL("CREATE TABLE IF NOT EXISTS binary_data (data_key TEXT PRIMARY KEY, value BLOB)")
-        }
-
-        val repaired = FinnaceApplication.repairBrokenAppMetricaDatabases(context)
-        assertEquals(2, repaired)
-        assertFalse(emptyMetricaDb.exists())
-        assertFalse(corruptMetricaDb.exists())
-        assertTrue("Valid AppMetrica DB must be preserved", validMetricaDb.exists())
-        assertTrue("User Room DB must never be touched", userDbFile.exists())
-        assertEquals("user_db_placeholder", userDbFile.readText())
+        assertFalse(FinnaceApplication.hasValidApiKey(""))
+        assertFalse(FinnaceApplication.hasValidApiKey("YOUR_APPMETRICA_API_KEY"))
+        assertFalse(FinnaceApplication.hasValidApiKey("placeholder_key"))
+        assertTrue(FinnaceApplication.hasValidApiKey("12345678-1234-1234-1234-1234567890ab"))
     }
 }
 

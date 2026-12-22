@@ -165,7 +165,7 @@ jobs:
           retention-days: 30
 
       - name: Publish GitHub Release with APK
-        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release == true)
+        if: github.event_name != 'workflow_dispatch' || inputs.publish_release == true
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -194,3 +194,13 @@ jobs:
               --notes "${NOTES}" \
               --generate-notes
           fi
+
+          RELEASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG_NAME}"
+          APK_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG_NAME}/${APK_PATH}"
+          {
+            echo "## APK готов к установке"
+            echo ""
+            echo "- **Скачать APK напрямую:** [${APK_PATH}](${APK_URL})"
+            echo "- **Страница релиза:** [${TAG_NAME}](${RELEASE_URL})"
+            echo "- **Версия:** \`${VER_NAME}\` (build \`${VER_CODE}\`, подпись: \`${BUILD_VARIANT}\`)"
+          } >> "$GITHUB_STEP_SUMMARY"

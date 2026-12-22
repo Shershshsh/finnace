@@ -2,6 +2,9 @@ package com.example.data.repository
 
 import android.content.Context
 import androidx.room.withTransaction
+import com.example.BuildConfig
+import com.example.data.backup.BackupCodec
+import com.example.data.backup.BackupSnapshot
 import com.example.data.local.AccountEntity
 import com.example.data.local.AccountType
 import com.example.data.local.AppDatabase
@@ -957,6 +960,96 @@ class FinanceRepository(
         AppTelemetry.logEvent(
             name = "reminders_toggle_changed",
             params = mapOf("kind" to "deposit", "enabled" to enabled),
+            flushImmediately = true
+        )
+        syncWidgetAndAlarms()
+    }
+
+    suspend fun setGithubRepoOverride(repoSlug: String) {
+        val normalized = PreferencesStore.normalizeGithubRepoSlug(repoSlug)
+        preferencesStore.setGithubRepoOverride(normalized)
+        AppTelemetry.logEvent(
+            name = "github_repo_updated",
+            params = mapOf("repo" to normalized),
+            flushImmediately = true
+        )
+    }
+
+    suspend fun exportBackupJson(): String {
+        val snapshot = database.withTransaction {
+            val prefs = preferencesStore.preferencesFlow.first()
+            BackupSnapshot(
+                schemaVersion = BackupCodec.CURRENT_SCHEMA_VERSION,
+                exportedAtMillis = System.currentTimeMillis(),
+                appVersionName = BuildConfig.VERSION_NAME,
+                appVersionCode = BuildConfig.VERSION_CODE,
+                accounts = accountDao.getAllAccountsOnce(),
+                categories = categoryDao.getAllCategoriesOnce(),
+                transactions = transactionDao.getAllTransactionsOnce(),
+                creditCards = creditCardDao.getAllCardsOnce(),
+                deposits = depositDao.getAllDepositsOnce(),
+                creditRemindersEnabled = prefs.creditRemindersEnabled,
+                depositRemindersEnabled = prefs.depositRemindersEnabled
+            )
+        }
+        val json = BackupCodec.encode(snapshot)
+        AppTelemetry.logEvent(
+            name = "backup_exported",
+            params = mapOf(
+                "schema_version" to snapshot.schemaVersion,
+                "accounts_count" to snapshot.accounts.size,
+                "categories_count" to snapshot.categories.size,
+                "transactions_count" to snapshot.transactions.size,
+                "cards_count" to snapshot.creditCards.size,
+                "deposits_count" to snapshot.deposits.size,
+                "json_bytes" to json.toByteArray().size
+            ),
+            flushImmediately = true
+        )
+        return json
+    }
+
+    suspend fun restoreBackupSnapshot(snapshot: BackupSnapshot) {
+        database.withTransaction {
+            transactionDao.deleteAll()
+            creditCardDao.deleteAll()
+            depositDao.deleteAll()
+            accountDao.deleteAll()
+            categoryDao.deleteAll()
+
+            if (snapshot.categories.isNotEmpty()) {
+                categoryDao.insertAll(snapshot.categories)
+            } else {
+                categoryDao.insertAll(BankPresets.defaultCategories())
+            }
+            if (snapshot.accounts.isNotEmpty()) {
+                accountDao.insertAll(snapshot.accounts)
+            }
+            if (snapshot.creditCards.isNotEmpty()) {
+                creditCardDao.insertAll(snapshot.creditCards)
+            }
+            if (snapshot.deposits.isNotEmpty()) {
+                depositDao.insertAll(snapshot.deposits)
+            }
+            if (snapshot.transactions.isNotEmpty()) {
+                transactionDao.insertAll(snapshot.transactions)
+            }
+        }
+        preferencesStore.restorePreferences(
+            creditEnabled = snapshot.creditRemindersEnabled,
+            depositEnabled = snapshot.depositRemindersEnabled
+        )
+        AppTelemetry.logEvent(
+            name = "backup_restored",
+            params = mapOf(
+                "schema_version" to snapshot.schemaVersion,
+                "source_app_version" to snapshot.appVersionName,
+                "accounts_count" to snapshot.accounts.size,
+                "categories_count" to snapshot.categories.size,
+                "transactions_count" to snapshot.transactions.size,
+                "cards_count" to snapshot.creditCards.size,
+                "deposits_count" to snapshot.deposits.size
+            ),
             flushImmediately = true
         )
         syncWidgetAndAlarms()

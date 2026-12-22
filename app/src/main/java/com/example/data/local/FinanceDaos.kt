@@ -15,6 +15,9 @@ interface AccountDao {
     @Query("SELECT * FROM accounts ORDER BY isArchived ASC, createdAt ASC")
     fun observeAllAccounts(): Flow<List<AccountEntity>>
 
+    @Query("SELECT * FROM accounts ORDER BY id ASC")
+    suspend fun getAllAccountsOnce(): List<AccountEntity>
+
     @Query("SELECT * FROM accounts WHERE id = :id LIMIT 1")
     suspend fun getById(id: Long): AccountEntity?
 
@@ -23,6 +26,9 @@ interface AccountDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(account: AccountEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(accounts: List<AccountEntity>)
 
     @Update
     suspend fun update(account: AccountEntity)
@@ -38,12 +44,18 @@ interface AccountDao {
 
     @Query("DELETE FROM accounts WHERE id = :accountId")
     suspend fun deleteById(accountId: Long)
+
+    @Query("DELETE FROM accounts")
+    suspend fun deleteAll()
 }
 
 @Dao
 interface CategoryDao {
     @Query("SELECT * FROM categories ORDER BY isCustom ASC, id ASC")
     fun observeAllCategories(): Flow<List<CategoryEntity>>
+
+    @Query("SELECT * FROM categories ORDER BY id ASC")
+    suspend fun getAllCategoriesOnce(): List<CategoryEntity>
 
     @Query("SELECT COUNT(*) FROM categories")
     suspend fun count(): Int
@@ -59,6 +71,9 @@ interface CategoryDao {
 
     @Query("DELETE FROM categories WHERE id = :id AND isCustom = 1")
     suspend fun deleteCustomById(id: Long)
+
+    @Query("DELETE FROM categories")
+    suspend fun deleteAll()
 }
 
 @Dao
@@ -66,11 +81,17 @@ interface TransactionDao {
     @Query("SELECT * FROM transactions ORDER BY timestampMillis DESC, id DESC")
     fun observeAllTransactions(): Flow<List<TransactionEntity>>
 
+    @Query("SELECT * FROM transactions ORDER BY id ASC")
+    suspend fun getAllTransactionsOnce(): List<TransactionEntity>
+
     @Query("SELECT * FROM transactions WHERE id = :id LIMIT 1")
     suspend fun getById(id: Long): TransactionEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(transaction: TransactionEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(transactions: List<TransactionEntity>)
 
     @Update
     suspend fun update(transaction: TransactionEntity)
@@ -80,6 +101,9 @@ interface TransactionDao {
 
     @Query("DELETE FROM transactions WHERE id = :id")
     suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM transactions")
+    suspend fun deleteAll()
 }
 
 @Dao
@@ -87,7 +111,7 @@ interface CreditCardDao {
     @Query("SELECT * FROM credit_cards ORDER BY id ASC")
     fun observeAllCards(): Flow<List<CreditCardEntity>>
 
-    @Query("SELECT * FROM credit_cards")
+    @Query("SELECT * FROM credit_cards ORDER BY id ASC")
     suspend fun getAllCardsOnce(): List<CreditCardEntity>
 
     @Query("SELECT * FROM credit_cards WHERE id = :id LIMIT 1")
@@ -99,17 +123,26 @@ interface CreditCardDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(card: CreditCardEntity): Long
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(cards: List<CreditCardEntity>)
+
     @Update
     suspend fun update(card: CreditCardEntity)
 
     @Query("DELETE FROM credit_cards WHERE id = :id")
     suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM credit_cards")
+    suspend fun deleteAll()
 }
 
 @Dao
 interface DepositDao {
     @Query("SELECT * FROM deposits ORDER BY isClosed ASC, endEpochDay ASC")
     fun observeAllDeposits(): Flow<List<DepositEntity>>
+
+    @Query("SELECT * FROM deposits ORDER BY id ASC")
+    suspend fun getAllDepositsOnce(): List<DepositEntity>
 
     @Query("SELECT * FROM deposits WHERE isClosed = 0")
     suspend fun getActiveDepositsOnce(): List<DepositEntity>
@@ -120,9 +153,15 @@ interface DepositDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(deposit: DepositEntity): Long
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(deposits: List<DepositEntity>)
+
     @Update
     suspend fun update(deposit: DepositEntity)
 
     @Query("DELETE FROM deposits WHERE id = :id")
     suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM deposits")
+    suspend fun deleteAll()
 }

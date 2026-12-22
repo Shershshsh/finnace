@@ -58,6 +58,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import android.net.Uri
+import com.example.data.backup.BackupSnapshot
 import com.example.data.local.AccountEntity
 import com.example.data.local.AccountType
 import com.example.data.local.TransactionType
@@ -67,7 +69,9 @@ import com.example.notifications.NotificationHelper
 import com.example.telemetry.AppTelemetry
 import com.example.ui.BalanceUiState
 import com.example.ui.components.CategoryIcons
+import com.example.ui.components.UpdateAndBackupCard
 import com.example.ui.theme.MoneyTextStyles
+import com.example.updater.AppUpdateState
 
 @Composable
 fun AccountsSettingsScreen(
@@ -80,6 +84,12 @@ fun AccountsSettingsScreen(
     onCreditRemindersToggle: (Boolean) -> Unit,
     onDepositRemindersToggle: (Boolean) -> Unit,
     onShowLocalMessage: (String) -> Unit,
+    updateState: AppUpdateState = AppUpdateState.Idle,
+    onCheckForUpdates: () -> Unit = {},
+    onSaveGithubRepo: (String) -> Unit = {},
+    onExportBackupToUri: (Uri) -> Unit = {},
+    onReadBackupFromUri: (Uri, (Result<BackupSnapshot>) -> Unit) -> Unit = { _, _ -> },
+    onConfirmRestoreBackup: (BackupSnapshot) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -386,6 +396,20 @@ fun AccountsSettingsScreen(
                     }
                 }
             }
+        }
+
+        // Seamless Updates (GitHub Releases) & Local JSON Backup
+        item(key = "updates_backup_section") {
+            UpdateAndBackupCard(
+                effectiveGithubRepo = uiState.effectiveGithubRepo,
+                updateState = updateState,
+                onCheckForUpdates = onCheckForUpdates,
+                onSaveGithubRepo = onSaveGithubRepo,
+                onExportBackupToUri = onExportBackupToUri,
+                onReadBackupFromUri = onReadBackupFromUri,
+                onConfirmRestoreBackup = onConfirmRestoreBackup,
+                onShowLocalMessage = onShowLocalMessage
+            )
         }
     }
 

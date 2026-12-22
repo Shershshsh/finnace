@@ -1,19 +1,17 @@
-<?xml version="1.0" encoding="utf-8"?><!--
-   Sample data extraction rules file; uncomment and customize as necessary.
-   See https://developer.android.com/about/versions/12/backup-restore#xml-changes
-   for details.
--->
+<?xml version="1.0" encoding="utf-8"?>
 <data-extraction-rules>
     <cloud-backup>
-        <!-- TODO: Use <include> and <exclude> to control what is backed up.
-        <include .../>
-        <exclude .../>
-        -->
+        <include domain="database" path="balance_finance.db" />
+        <include domain="database" path="balance_finance.db-wal" />
+        <include domain="database" path="balance_finance.db-shm" />
+        <include domain="file" path="datastore/balance_preferences.preferences_pb" />
+        <exclude domain="sharedpref" path="finnace_alarm_registry.xml" />
     </cloud-backup>
-    <!--
     <device-transfer>
-        <include .../>
-        <exclude .../>
+        <include domain="database" path="balance_finance.db" />
+        <include domain="database" path="balance_finance.db-wal" />
+        <include domain="database" path="balance_finance.db-shm" />
+        <include domain="file" path="datastore/balance_preferences.preferences_pb" />
+        <exclude domain="sharedpref" path="finnace_alarm_registry.xml" />
     </device-transfer>
-    -->
 </data-extraction-rules>

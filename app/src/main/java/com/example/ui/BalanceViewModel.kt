@@ -1,14 +1,21 @@
 package com.example.ui
 
+import android.content.ContentResolver
+import android.net.Uri
+import android.os.Build
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
+import com.example.data.backup.BackupCodec
+import com.example.data.backup.BackupSnapshot
 import com.example.data.local.AccountEntity
 import com.example.data.local.AccountType
 import com.example.data.local.AppPreferences
 import com.example.data.local.CategoryEntity
 import com.example.data.local.CreditCardEntity
 import com.example.data.local.DepositEntity
+import com.example.data.local.PreferencesStore
 import com.example.data.local.TransactionEntity
 import com.example.data.local.TransactionType
 import com.example.data.repository.FinanceRepository
@@ -21,16 +28,22 @@ import com.example.domain.GracePeriodCalculator
 import com.example.domain.GraceUrgency
 import com.example.domain.PaymentScheduleEvent
 import com.example.telemetry.AppTelemetry
+import com.example.updater.AppUpdateState
+import com.example.updater.GitHubReleaseChecker
 import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
 
 enum class AnalyticsPeriod(val labelRu: String) {
@@ -114,7 +127,8 @@ data class BalanceUiState(
     val analyticsPeriod: AnalyticsPeriod = AnalyticsPeriod.MONTH,
     val analyticsOffset: Int = 0,
     val maxAnalyticsOffset: Int = 0,
-    val analytics: AnalyticsSnapshot? = null
+    val analytics: AnalyticsSnapshot? = null,
+    val effectiveGithubRepo: String = ""
 )
 
 data class UiMessage(
@@ -133,6 +147,10 @@ class BalanceViewModel(
 
     private val _messages = MutableSharedFlow<UiMessage>()
     val messages: SharedFlow<UiMessage> = _messages.asSharedFlow()
+
+    private val _updateState = MutableStateFlow<AppUpdateState>(AppUpdateState.Idle)
+    val updateState: StateFlow<AppUpdateState> = _updateState.asStateFlow()
+    private val startupUpdateChecked = AtomicBoolean(false)
 
     init {
         safeLaunch("init_repository") {
@@ -286,7 +304,8 @@ class BalanceViewModel(
             analyticsPeriod = sec.period,
             analyticsOffset = effectiveOffset,
             maxAnalyticsOffset = maxOffset,
-            analytics = analytics
+            analytics = analytics,
+            effectiveGithubRepo = resolveGithubRepo(sec.prefs)
         )
     }.stateIn(
         scope = viewModelScope,
@@ -518,6 +537,99 @@ class BalanceViewModel(
     fun setDepositRemindersEnabled(enabled: Boolean) {
         safeLaunch("set_deposit_reminders") {
             repository.setDepositRemindersEnabled(enabled)
+        }
+    }
+
+    private fun resolveGithubRepo(prefs: AppPreferences): String {
+        val fromPrefs = PreferencesStore.normalizeGithubRepoSlug(prefs.githubRepoOverride)
+        if (fromPrefs.isNotEmpty()) return fromPrefs
+        val fromBuild = runCatching { BuildConfig.GITHUB_REPO }.getOrDefault("")
+        return PreferencesStore.normalizeGithubRepoSlug(fromBuild)
+    }
+
+    fun checkForUpdates(silent: Boolean = false) {
+        if (silent && !startupUpdateChecked.compareAndSet(false, true)) return
+        val isRobolectric = Build.FINGERPRINT.equals("robolectric", ignoreCase = true)
+        if (silent && isRobolectric) return
+
+        safeLaunch("check_updates") {
+            val prefs = repository.preferences.first()
+            val repo = resolveGithubRepo(prefs)
+            if (repo.isEmpty()) {
+                if (!silent) {
+                    _updateState.value = AppUpdateState.NotConfigured
+                }
+                return@safeLaunch
+            }
+            if (!silent) {
+                _updateState.value = AppUpdateState.Checking
+            }
+            val result = GitHubReleaseChecker.checkLatestRelease(
+                rawRepoSlug = repo,
+                currentVersionName = BuildConfig.VERSION_NAME,
+                trigger = if (silent) "app_launch" else "manual_settings"
+            )
+            if (!silent || result is AppUpdateState.UpdateAvailable) {
+                _updateState.value = result
+            }
+            if (silent && result is AppUpdateState.UpdateAvailable) {
+                _messages.emit(UiMessage("Доступно обновление finnace v${result.latestVersion} (см. Настройки)"))
+            }
+        }
+    }
+
+    fun saveGithubRepo(repoSlug: String) {
+        safeLaunch("save_github_repo") {
+            val normalized = PreferencesStore.normalizeGithubRepoSlug(repoSlug)
+            repository.setGithubRepoOverride(normalized)
+            if (normalized.isNotEmpty()) {
+                _messages.emit(UiMessage("Репозиторий $normalized сохранён"))
+                checkForUpdates(silent = false)
+            } else {
+                _updateState.value = AppUpdateState.Idle
+                _messages.emit(UiMessage("Репозиторий обновлений очищен"))
+            }
+        }
+    }
+
+    fun exportBackupToUri(contentResolver: ContentResolver, uri: Uri) {
+        safeLaunch("export_backup") {
+            val json = repository.exportBackupJson()
+            withContext(Dispatchers.IO) {
+                contentResolver.openOutputStream(uri)?.use { stream ->
+                    stream.write(json.toByteArray(Charsets.UTF_8))
+                    stream.flush()
+                } ?: error("Не удалось открыть файл для записи")
+            }
+            _messages.emit(UiMessage("Резервная копия сохранена"))
+        }
+    }
+
+    fun readBackupPreviewFromUri(
+        contentResolver: ContentResolver,
+        uri: Uri,
+        onLoaded: (Result<BackupSnapshot>) -> Unit
+    ) {
+        safeLaunch("read_backup_preview") {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val raw = contentResolver.openInputStream(uri)
+                        ?.bufferedReader(Charsets.UTF_8)
+                        ?.use { it.readText() }
+                        ?: error("Не удалось прочитать выбранный файл")
+                    BackupCodec.decode(raw).getOrThrow()
+                }
+            }
+            onLoaded(result)
+        }
+    }
+
+    fun restoreBackupSnapshot(snapshot: BackupSnapshot) {
+        safeLaunch("restore_backup") {
+            repository.restoreBackupSnapshot(snapshot)
+            _messages.emit(
+                UiMessage("Данные восстановлены: ${snapshot.accounts.size} сч., ${snapshot.transactions.size} оп.")
+            )
         }
     }
 

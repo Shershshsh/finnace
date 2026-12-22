@@ -55,6 +55,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -132,6 +133,8 @@ private fun BalanceAppShell(
     viewModel: BalanceViewModel
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val updateState by viewModel.updateState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
@@ -173,6 +176,7 @@ private fun BalanceAppShell(
 
     LaunchedEffect(Unit) {
         AppTelemetry.updateEnvironment(mapOf("active_tab" to currentTab.route))
+        viewModel.checkForUpdates(silent = true)
         viewModel.messages.collect { msg ->
             snackbarHostState.currentSnackbarData?.dismiss()
             val result = snackbarHostState.showSnackbar(
@@ -424,7 +428,17 @@ private fun BalanceAppShell(
                                     scope.launch {
                                         snackbarHostState.showSnackbar(message)
                                     }
-                                }
+                                },
+                                updateState = updateState,
+                                onCheckForUpdates = { viewModel.checkForUpdates(silent = false) },
+                                onSaveGithubRepo = viewModel::saveGithubRepo,
+                                onExportBackupToUri = { uri ->
+                                    viewModel.exportBackupToUri(context.contentResolver, uri)
+                                },
+                                onReadBackupFromUri = { uri, onLoaded ->
+                                    viewModel.readBackupPreviewFromUri(context.contentResolver, uri, onLoaded)
+                                },
+                                onConfirmRestoreBackup = viewModel::restoreBackupSnapshot
                             )
                         }
                     }

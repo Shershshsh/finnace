@@ -26,10 +26,12 @@ import com.example.ui.BalanceUiState
 import com.example.ui.CategoryBreakdown
 import com.example.ui.QuickAddPrefill
 import com.example.ui.components.QuickTransactionSheet
+import com.example.ui.screens.AccountsSettingsScreen
 import com.example.ui.screens.AnalyticsScreen
 import com.example.ui.screens.CarouselScreen
 import com.example.ui.screens.OverviewScreen
 import com.example.ui.theme.BalanceTheme
+import com.example.updater.AppUpdateState
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -374,5 +376,55 @@ class FinnaceComposeUiRobolectricTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Покупка без категории", substring = true).assertIsDisplayed()
         assertTrue(telemetrySink.events.any { it.name == "analytics_category_drilldown" })
+    }
+
+    @Test
+    fun accountsSettingsScreen_showsUpdateAvailableAndBackupControls() {
+        val uiState = BalanceUiState(
+            isLoading = false,
+            effectiveGithubRepo = "danil/finnace"
+        )
+        val updateAvailable = AppUpdateState.UpdateAvailable(
+            currentVersion = "1.1.0",
+            latestVersion = "1.2.0",
+            releaseName = "finnace v1.2.0",
+            releaseNotes = "Улучшенная кредитная карусель",
+            downloadUrl = "https://github.com/danil/finnace/releases/download/v1.2.0/finnace-v1.2.0.apk",
+            isDirectApk = true,
+            apkSizeBytes = 15_000_000L,
+            releasePageUrl = "https://github.com/danil/finnace/releases/tag/v1.2.0",
+            publishedAt = "2026-12-22"
+        )
+        var checkClicked = false
+
+        composeRule.setContent {
+            BalanceTheme {
+                AccountsSettingsScreen(
+                    uiState = uiState,
+                    onAddAccount = {},
+                    onEditAccount = {},
+                    onArchiveAccount = { _, _ -> },
+                    onAddCategory = { _, _, _, _ -> },
+                    onDeleteCategory = {},
+                    onCreditRemindersToggle = {},
+                    onDepositRemindersToggle = {},
+                    onShowLocalMessage = {},
+                    updateState = updateAvailable,
+                    onCheckForUpdates = { checkClicked = true }
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("updates_backup_card").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("app_version_label").assertIsDisplayed()
+        composeRule.onNodeWithTag("update_available_banner").assertIsDisplayed()
+        composeRule.onNodeWithTag("download_update_apk_btn").assertIsDisplayed()
+        composeRule.onNodeWithTag("backup_export_btn").assertIsDisplayed()
+        composeRule.onNodeWithTag("backup_import_btn").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("check_updates_btn").performClick()
+        composeRule.waitForIdle()
+        assertTrue(checkClicked)
     }
 }

@@ -542,4 +542,139 @@ class FinnaceComposeUiRobolectricTest {
         composeRule.waitForIdle()
         assertEquals(-3_000_000L, confirmedDelta)
     }
+
+    @Test
+    fun analyticsScreen_carouselTab_displaysLiquidityProfitAndExpandsWaterfall() {
+        val today = CalendarDate(2026, 3, 1)
+        val deposit = DepositEntity(
+            id = 1L,
+            bankName = "Т-Банк",
+            title = "Вклад 50к",
+            principalKopecks = 5_000_000L,
+            annualRateBps = 1800,
+            startEpochDay = CalendarDate(2026, 2, 1).toEpochDay(),
+            endEpochDay = CalendarDate(2026, 3, 10).toEpochDay(),
+            productType = DepositProductType.DEPOSIT.storageKey
+        )
+        val card = CreditCardEntity(
+            id = 2L,
+            accountId = 20L,
+            bankName = "ВБ Банк",
+            cardName = "WB Кэш",
+            creditLimitKopecks = 15_000_000L,
+            currentDebtKopecks = 10_000_000L,
+            graceMode = GraceMode.CALENDAR_MONTH_END.storageKey,
+            graceDays = 31,
+            statementDay = 1,
+            paymentPeriodDays = 20,
+            graceStartEpochDay = today.toEpochDay(),
+            minPaymentDay = 31,
+            minPaymentPercentBps = 300
+        )
+        val carouselSnap = com.example.domain.CarouselAnalyticsCalculator.calculate(
+            cards = listOf(card),
+            deposits = listOf(deposit),
+            today = today
+        )
+        val uiState = BalanceUiState(
+            isLoading = false,
+            today = today,
+            creditCards = listOf(GracePeriodCalculator.calculateCardStatus(card, today)),
+            deposits = listOf(DepositCalculator.calculate(deposit, today)),
+            carouselAnalytics = carouselSnap
+        )
+
+        composeRule.setContent {
+            BalanceTheme {
+                AnalyticsScreen(
+                    uiState = uiState,
+                    onSelectPeriod = {},
+                    onShiftPeriod = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("analytics_main_tab_1").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("carousel_liquidity_card").assertIsDisplayed()
+        composeRule.onNodeWithTag("carousel_required_daily_value").assertIsDisplayed()
+        composeRule.onNodeWithTag("carousel_profit_card").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("carousel_month_profit_value").assertIsDisplayed()
+        composeRule.onNodeWithTag("carousel_avg_month_profit_value").assertIsDisplayed()
+        composeRule.onNodeWithTag("carousel_waterfall_toggle").performScrollTo().performClick()
+        composeRule.waitForIdle()
+    }
+
+    @Test
+    fun quickTransactionSheet_switchOwnToCredit_selectsTopCreditAccount() {
+        val today = CalendarDate(2026, 12, 22)
+        val debit = AccountEntity(id = 1L, name = "Сбер Дебет", bankName = "Сбер", type = AccountType.DEBIT, balanceKopecks = 5_000_000L, colorHex = 0xFF16A34AL)
+        val credit = AccountEntity(id = 2L, name = "Альфа 365", bankName = "Альфа-Банк", type = AccountType.CREDIT, balanceKopecks = 10_000_000L, colorHex = 0xFFEF4444L)
+        val cat = CategoryEntity(id = 10L, name = "Продукты", type = TransactionType.EXPENSE, iconKey = "groceries", colorHex = 0xFF10B981L)
+
+        var submittedAccountId = -1L
+
+        composeRule.setContent {
+            BalanceTheme {
+                QuickTransactionSheet(
+                    accounts = listOf(debit, credit),
+                    categories = listOf(cat),
+                    prefill = QuickAddPrefill(type = TransactionType.EXPENSE),
+                    today = today,
+                    onDismiss = {},
+                    onRequestCreateAccount = {},
+                    onSubmit = { _, _, _, accId, _, _, _, _ ->
+                        submittedAccountId = accId
+                    }
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("quick_add_source_credit").performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("keypad_5").performScrollTo().performClick()
+        composeRule.onNodeWithTag("keypad_0").performScrollTo().performClick()
+        composeRule.onNodeWithTag("keypad_0").performScrollTo().performClick()
+        composeRule.onNodeWithTag("quick_add_submit_btn").performScrollTo().assertIsEnabled().performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(2L, submittedAccountId)
+    }
+
+    @Test
+    fun accountsSettingsScreen_separatesDebitAndCreditGroups() {
+        val debit = AccountEntity(id = 1L, name = "Т-Банк Black", bankName = "Т-Банк", type = AccountType.DEBIT, balanceKopecks = 3_000_000L, colorHex = 0xFFF59E0BL)
+        val credit = AccountEntity(id = 2L, name = "WB Кэш", bankName = "ВБ Банк", type = AccountType.CREDIT, balanceKopecks = 8_000_000L, colorHex = 0xFFA855F7L)
+        val uiState = BalanceUiState(
+            isLoading = false,
+            activeAccounts = listOf(debit, credit),
+            allAccounts = listOf(debit, credit),
+            ownFundsKopecks = 3_000_000L
+        )
+
+        composeRule.setContent {
+            BalanceTheme {
+                AccountsSettingsScreen(
+                    uiState = uiState,
+                    onAddAccount = {},
+                    onEditAccount = {},
+                    onArchiveAccount = { _, _ -> },
+                    onAddCategory = { _, _, _, _ -> },
+                    onDeleteCategory = {},
+                    onCreditRemindersToggle = {},
+                    onDepositRemindersToggle = {},
+                    onShowLocalMessage = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("settings_debit_accounts_section").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_credit_accounts_section").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_credit_row_2").assertIsDisplayed()
+    }
 }

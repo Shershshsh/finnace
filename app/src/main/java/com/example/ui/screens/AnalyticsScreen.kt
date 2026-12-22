@@ -26,6 +26,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.DonutLarge
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -37,7 +39,9 @@ import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -58,6 +62,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.TransactionType
 import com.example.domain.CalendarDate
+import com.example.domain.CarouselAnalyticsCalculator
 import com.example.domain.MoneyFormatter
 import com.example.telemetry.AppTelemetry
 import com.example.ui.AnalyticsPeriod
@@ -73,440 +78,505 @@ import kotlin.math.min
 @Composable
 fun AnalyticsScreen(
     uiState: BalanceUiState,
+    initialMainTab: Int = 0,
     onSelectPeriod: (AnalyticsPeriod) -> Unit,
     onShiftPeriod: (Int) -> Unit,
+    onOpenCarouselSubTab: (Int) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    val snapshot = uiState.analytics ?: return
+    var mainTab by remember { mutableIntStateOf(initialMainTab.coerceIn(0, 1)) }
+    LaunchedEffect(initialMainTab) {
+        mainTab = initialMainTab.coerceIn(0, 1)
+    }
+
+    val snapshot = uiState.analytics
+    val carouselSnapshot = remember(uiState.carouselAnalytics, uiState.creditCards, uiState.deposits, uiState.today) {
+        uiState.carouselAnalytics ?: CarouselAnalyticsCalculator.calculate(
+            cards = uiState.creditCards.map { it.card },
+            deposits = uiState.deposits.map { it.deposit },
+            today = uiState.today
+        )
+    }
     val financeColors = LocalFinanceColors.current
 
     var showExpensesTab by remember { mutableStateOf(true) }
-    var highlightedIndex by remember(snapshot.periodLabel, showExpensesTab) { mutableIntStateOf(-1) }
+    var highlightedIndex by remember(snapshot?.periodLabel, showExpensesTab) { mutableIntStateOf(-1) }
+    var showAllCategories by remember(snapshot?.periodLabel, showExpensesTab) { mutableStateOf(false) }
+    var showBankBreakdown by remember { mutableStateOf(true) }
+
     val accountMap = remember(uiState.allAccounts) { uiState.allAccounts.associateBy { it.id } }
     val categoryIds = remember(uiState.categories) { uiState.categories.mapTo(HashSet()) { it.id } }
 
-    val activeBreakdown = if (showExpensesTab) snapshot.expenseByCategory else snapshot.incomeByCategory
-    val activeTotal = if (showExpensesTab) snapshot.totalExpenseKopecks else snapshot.totalIncomeKopecks
-
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 96.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Header
+        // Compact Header + Main Mode Switcher ("Затраты и доходы" | "Карусель")
         item(key = "analytics_header") {
-            Column {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     text = "Аналитика",
-                    style = MaterialTheme.typography.headlineLarge
+                    style = MaterialTheme.typography.headlineMedium
                 )
-                Text(
-                    text = "Структура расходов по категориям и банкам",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-
-        // Period selector
-        item(key = "period_selector") {
-            val periods = AnalyticsPeriod.entries
-            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                periods.forEachIndexed { idx, period ->
-                    SegmentedButton(
-                        selected = uiState.analyticsPeriod == period,
-                        onClick = { onSelectPeriod(period) },
-                        shape = SegmentedButtonDefaults.itemShape(index = idx, count = periods.size),
-                        modifier = Modifier.testTag("analytics_period_${period.name}")
-                    ) {
-                        Text(period.labelRu, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val tabs = listOf("Затраты и доходы", "Карусель")
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    tabs.forEachIndexed { idx, label ->
+                        SegmentedButton(
+                            selected = mainTab == idx,
+                            onClick = {
+                                mainTab = idx
+                                AppTelemetry.logEvent("analytics_main_tab_selected", mapOf("tab" to idx, "label" to label))
+                            },
+                            shape = SegmentedButtonDefaults.itemShape(index = idx, count = tabs.size),
+                            modifier = Modifier.testTag("analytics_main_tab_$idx")
+                        ) {
+                            Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
                     }
                 }
             }
         }
 
-        // Date range navigation
-        item(key = "period_navigator") {
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 6.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    IconButton(
-                        onClick = { onShiftPeriod(-1) },
-                        modifier = Modifier.testTag("analytics_prev_period")
-                    ) {
-                        Icon(
-                            Icons.AutoMirrored.Outlined.KeyboardArrowLeft,
-                            contentDescription = "Предыдущий период"
-                        )
-                    }
-                    Text(
-                        text = snapshot.periodLabel,
-                        style = MaterialTheme.typography.titleMedium,
-                        modifier = Modifier.testTag("analytics_period_label")
-                    )
-                    IconButton(
-                        onClick = { onShiftPeriod(1) },
-                        enabled = uiState.analyticsOffset < uiState.maxAnalyticsOffset,
-                        modifier = Modifier.testTag("analytics_next_period")
-                    ) {
-                        Icon(
-                            Icons.AutoMirrored.Outlined.KeyboardArrowRight,
-                            contentDescription = "Следующий период"
-                        )
+        if (mainTab == 1) {
+            carouselAnalyticsItems(
+                snapshot = carouselSnapshot,
+                onOpenCarouselSubTab = onOpenCarouselSubTab
+            )
+        } else if (snapshot != null) {
+            val activeBreakdown = if (showExpensesTab) snapshot.expenseByCategory else snapshot.incomeByCategory
+            val activeTotal = if (showExpensesTab) snapshot.totalExpenseKopecks else snapshot.totalIncomeKopecks
+
+            // Compact Period selector
+            item(key = "period_selector") {
+                val periods = AnalyticsPeriod.entries
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    periods.forEachIndexed { idx, period ->
+                        SegmentedButton(
+                            selected = uiState.analyticsPeriod == period,
+                            onClick = { onSelectPeriod(period) },
+                            shape = SegmentedButtonDefaults.itemShape(index = idx, count = periods.size),
+                            modifier = Modifier.testTag("analytics_period_${period.name}")
+                        ) {
+                            Text(period.labelRu, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
                     }
                 }
             }
-        }
 
-        // Income / Expense / Delta summary strip
-        item(key = "summary_strip") {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                MetricMiniCard(
-                    label = "Доходы",
-                    value = "+${MoneyFormatter.formatCompactKopecks(snapshot.totalIncomeKopecks)}",
-                    valueColor = financeColors.income,
-                    modifier = Modifier.weight(1f)
-                )
-                MetricMiniCard(
-                    label = "Расходы",
-                    value = "−${MoneyFormatter.formatCompactKopecks(snapshot.totalExpenseKopecks)}",
-                    valueColor = financeColors.expense,
-                    modifier = Modifier.weight(1f)
-                )
-                MetricMiniCard(
-                    label = when {
-                        snapshot.totalIncomeKopecks <= 0L -> "Дельта"
-                        snapshot.netDeltaKopecks < 0L -> "Дефицит"
-                        else -> "Сбережено (${snapshot.savingsRatePercent}%)"
-                    },
-                    value = MoneyFormatter.formatCompactKopecks(snapshot.netDeltaKopecks, showSign = true),
-                    valueColor = if (snapshot.netDeltaKopecks >= 0L) financeColors.income else financeColors.expense,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-        }
-
-        // Donut chart card
-        item(key = "donut_card") {
-            Surface(
-                shape = RoundedCornerShape(22.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
+            // Date range navigation
+            item(key = "period_navigator") {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text(
-                            text = "По категориям",
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            MiniToggleChip(
-                                label = "Расходы",
-                                selected = showExpensesTab,
-                                onClick = {
-                                    showExpensesTab = true
-                                    AppTelemetry.logEvent("analytics_mode_toggled", mapOf("mode" to "EXPENSE"))
-                                }
-                            )
-                            MiniToggleChip(
-                                label = "Доходы",
-                                selected = !showExpensesTab,
-                                onClick = {
-                                    showExpensesTab = false
-                                    AppTelemetry.logEvent("analytics_mode_toggled", mapOf("mode" to "INCOME"))
-                                }
-                            )
-                        }
-                    }
-
-                    if (activeBreakdown.isEmpty()) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 24.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        IconButton(
+                            onClick = { onShiftPeriod(-1) },
+                            modifier = Modifier.testTag("analytics_prev_period")
                         ) {
                             Icon(
-                                Icons.Outlined.DonutLarge,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(36.dp)
-                            )
-                            Text(
-                                text = "Нет операций за выбранный период",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                Icons.AutoMirrored.Outlined.KeyboardArrowLeft,
+                                contentDescription = "Предыдущий период"
                             )
                         }
-                    } else {
-                        val highlighted = activeBreakdown.getOrNull(highlightedIndex)
-                        CategoryDonutChart(
-                            items = activeBreakdown,
-                            highlightedIndex = highlightedIndex,
-                            centerTitle = highlighted?.title ?: if (showExpensesTab) "Всего расходов" else "Всего доходов",
-                            centerAmount = MoneyFormatter.formatKopecks(highlighted?.amountKopecks ?: activeTotal),
-                            centerSub = highlighted?.let { "%.1f%% • %d оп.".format(it.sharePercent, it.transactionCount) }
-                                ?: "${activeBreakdown.size} кат."
+                        Text(
+                            text = snapshot.periodLabel,
+                            style = MaterialTheme.typography.titleSmall,
+                            modifier = Modifier.testTag("analytics_period_label")
                         )
-
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-
-                        // Interactive category rows with drill-down
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            activeBreakdown.forEachIndexed { idx, item ->
-                                val isSelected = highlightedIndex == idx
-                                val catColor = Color(item.colorHex)
-                                Column {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .background(
-                                                if (isSelected) catColor.copy(alpha = 0.1f) else Color.Transparent
-                                            )
-                                            .clickable {
-                                                val nextIndex = if (highlightedIndex == idx) -1 else idx
-                                                highlightedIndex = nextIndex
-                                                if (nextIndex >= 0) {
-                                                    AppTelemetry.logEvent(
-                                                        "analytics_category_drilldown",
-                                                        mapOf(
-                                                            "category" to item.title,
-                                                            "amount_rub" to AppTelemetry.formatRubles(item.amountKopecks),
-                                                            "tx_count" to item.transactionCount
-                                                        )
-                                                    )
-                                                }
-                                            }
-                                            .padding(horizontal = 8.dp, vertical = 10.dp)
-                                            .testTag("analytics_cat_row_$idx"),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(34.dp)
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .background(catColor.copy(alpha = 0.16f)),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Icon(
-                                                imageVector = CategoryIcons.forKey(item.iconKey),
-                                                contentDescription = item.title,
-                                                tint = catColor,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                        }
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.SpaceBetween
-                                            ) {
-                                                Text(
-                                                    text = item.title,
-                                                    style = MaterialTheme.typography.titleSmall,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                                Text(
-                                                    text = MoneyFormatter.formatKopecks(item.amountKopecks),
-                                                    style = MoneyTextStyles.small
-                                                )
-                                            }
-                                            Spacer(Modifier.height(4.dp))
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                            ) {
-                                                LinearProgressIndicator(
-                                                    progress = { (item.sharePercent / 100f).coerceIn(0f, 1f) },
-                                                    modifier = Modifier
-                                                        .weight(1f)
-                                                        .height(5.dp)
-                                                        .clip(RoundedCornerShape(3.dp)),
-                                                    color = catColor,
-                                                    trackColor = MaterialTheme.colorScheme.surfaceVariant,
-                                                    strokeCap = StrokeCap.Round
-                                                )
-                                                Text(
-                                                    text = "%.1f%%".format(item.sharePercent),
-                                                    style = MoneyTextStyles.caption,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                            }
-                                        }
-                                    }
-
-                                    // Drill-down transactions for selected category
-                                    AnimatedVisibility(visible = isSelected) {
-                                        val expectedType = if (showExpensesTab) TransactionType.EXPENSE else TransactionType.INCOME
-                                        val catTxs = remember(snapshot.periodTransactions, item, expectedType, categoryIds) {
-                                            snapshot.periodTransactions.filter { tx ->
-                                                val resolvedCatId = tx.categoryId?.takeIf { it in categoryIds }
-                                                tx.type == expectedType && resolvedCatId == item.category?.id
-                                            }
-                                        }
-                                        Column(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(start = 46.dp, end = 8.dp, top = 4.dp, bottom = 6.dp),
-                                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                                        ) {
-                                            catTxs.take(6).forEach { tx ->
-                                                val accName = accountMap[tx.accountId]?.let { "${it.bankName} • ${it.name}" } ?: "Счёт"
-                                                Row(
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    horizontalArrangement = Arrangement.SpaceBetween
-                                                ) {
-                                                    Text(
-                                                        text = buildString {
-                                                            append(CalendarDate.fromEpochMillis(tx.timestampMillis).formatShortRu())
-                                                            append(" · ")
-                                                            append(if (tx.note.isNotBlank()) tx.note else accName)
-                                                        },
-                                                        style = MaterialTheme.typography.bodySmall,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                        modifier = Modifier.weight(1f)
-                                                    )
-                                                    Spacer(Modifier.width(8.dp))
-                                                    Text(
-                                                        text = MoneyFormatter.formatKopecks(tx.amountKopecks),
-                                                        style = MoneyTextStyles.caption
-                                                    )
-                                                }
-                                            }
-                                            if (catTxs.size > 6) {
-                                                Text(
-                                                    text = "+ ещё ${catTxs.size - 6} оп.",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.primary
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
+                        IconButton(
+                            onClick = { onShiftPeriod(1) },
+                            enabled = uiState.analyticsOffset < uiState.maxAnalyticsOffset,
+                            modifier = Modifier.testTag("analytics_next_period")
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                                contentDescription = "Следующий период"
+                            )
                         }
                     }
                 }
             }
-        }
 
-        // Dynamics Bar Chart
-        if (snapshot.barSeries.any { it.incomeKopecks > 0L || it.expenseKopecks > 0L }) {
-            item(key = "bar_dynamics") {
+            // Compact Income / Expense / Delta summary strip
+            item(key = "summary_strip") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    MetricMiniCard(
+                        label = "Доходы",
+                        value = "+${MoneyFormatter.formatCompactKopecks(snapshot.totalIncomeKopecks)}",
+                        valueColor = financeColors.income,
+                        modifier = Modifier.weight(1f)
+                    )
+                    MetricMiniCard(
+                        label = "Расходы",
+                        value = "−${MoneyFormatter.formatCompactKopecks(snapshot.totalExpenseKopecks)}",
+                        valueColor = financeColors.expense,
+                        modifier = Modifier.weight(1f)
+                    )
+                    MetricMiniCard(
+                        label = when {
+                            snapshot.totalIncomeKopecks <= 0L -> "Дельта"
+                            snapshot.netDeltaKopecks < 0L -> "Дефицит"
+                            else -> "Сохранено ${snapshot.savingsRatePercent}%"
+                        },
+                        value = MoneyFormatter.formatCompactKopecks(snapshot.netDeltaKopecks, showSign = true),
+                        valueColor = if (snapshot.netDeltaKopecks >= 0L) financeColors.income else financeColors.expense,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
+            // Compact Donut chart & categories card
+            item(key = "donut_card") {
                 Surface(
-                    shape = RoundedCornerShape(22.dp),
+                    shape = RoundedCornerShape(18.dp),
                     color = MaterialTheme.colorScheme.surface,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("Динамика за период", style = MaterialTheme.typography.titleMedium)
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                LegendDot("Доход", financeColors.income)
-                                LegendDot("Расход", financeColors.expense)
+                            Text(
+                                text = "По категориям",
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                MiniToggleChip(
+                                    label = "Расходы",
+                                    selected = showExpensesTab,
+                                    onClick = {
+                                        showExpensesTab = true
+                                        AppTelemetry.logEvent("analytics_mode_toggled", mapOf("mode" to "EXPENSE"))
+                                    }
+                                )
+                                MiniToggleChip(
+                                    label = "Доходы",
+                                    selected = !showExpensesTab,
+                                    onClick = {
+                                        showExpensesTab = false
+                                        AppTelemetry.logEvent("analytics_mode_toggled", mapOf("mode" to "INCOME"))
+                                    }
+                                )
                             }
                         }
-                        IncomeExpenseBarChart(
-                            points = snapshot.barSeries,
-                            incomeColor = financeColors.income,
-                            expenseColor = financeColors.expense
-                        )
+
+                        if (activeBreakdown.isEmpty()) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 18.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    Icons.Outlined.DonutLarge,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(30.dp)
+                                )
+                                Text(
+                                    text = "Нет операций за выбранный период",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        } else {
+                            val highlighted = activeBreakdown.getOrNull(highlightedIndex)
+                            CategoryDonutChart(
+                                items = activeBreakdown,
+                                highlightedIndex = highlightedIndex,
+                                centerTitle = highlighted?.title ?: if (showExpensesTab) "Всего расходов" else "Всего доходов",
+                                centerAmount = MoneyFormatter.formatKopecks(highlighted?.amountKopecks ?: activeTotal),
+                                centerSub = highlighted?.let { "%.1f%% • %d оп.".format(it.sharePercent, it.transactionCount) }
+                                    ?: "${activeBreakdown.size} кат."
+                            )
+
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+
+                            val visibleCategories = if (showAllCategories) activeBreakdown else activeBreakdown.take(5)
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                visibleCategories.forEachIndexed { idx, item ->
+                                    val isSelected = highlightedIndex == idx
+                                    val catColor = Color(item.colorHex)
+                                    Column {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(
+                                                    if (isSelected) catColor.copy(alpha = 0.1f) else Color.Transparent
+                                                )
+                                                .clickable {
+                                                    val nextIndex = if (highlightedIndex == idx) -1 else idx
+                                                    highlightedIndex = nextIndex
+                                                    if (nextIndex >= 0) {
+                                                        AppTelemetry.logEvent(
+                                                            "analytics_category_drilldown",
+                                                            mapOf(
+                                                                "category" to item.title,
+                                                                "amount_rub" to AppTelemetry.formatRubles(item.amountKopecks),
+                                                                "tx_count" to item.transactionCount
+                                                            )
+                                                        )
+                                                    }
+                                                }
+                                                .padding(horizontal = 6.dp, vertical = 8.dp)
+                                                .testTag("analytics_cat_row_$idx"),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(30.dp)
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .background(catColor.copy(alpha = 0.16f)),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = CategoryIcons.forKey(item.iconKey),
+                                                    contentDescription = item.title,
+                                                    tint = catColor,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween
+                                                ) {
+                                                    Text(
+                                                        text = item.title,
+                                                        style = MaterialTheme.typography.labelLarge,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    Text(
+                                                        text = MoneyFormatter.formatKopecks(item.amountKopecks),
+                                                        style = MoneyTextStyles.small
+                                                    )
+                                                }
+                                                Spacer(Modifier.height(3.dp))
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    LinearProgressIndicator(
+                                                        progress = { (item.sharePercent / 100f).coerceIn(0f, 1f) },
+                                                        modifier = Modifier
+                                                            .weight(1f)
+                                                            .height(4.dp)
+                                                            .clip(RoundedCornerShape(2.dp)),
+                                                        color = catColor,
+                                                        trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                                                        strokeCap = StrokeCap.Round
+                                                    )
+                                                    Text(
+                                                        text = "%.1f%%".format(item.sharePercent),
+                                                        style = MoneyTextStyles.caption,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        AnimatedVisibility(visible = isSelected) {
+                                            val expectedType = if (showExpensesTab) TransactionType.EXPENSE else TransactionType.INCOME
+                                            val catTxs = remember(snapshot.periodTransactions, item, expectedType, categoryIds) {
+                                                snapshot.periodTransactions.filter { tx ->
+                                                    val resolvedCatId = tx.categoryId?.takeIf { it in categoryIds }
+                                                    tx.type == expectedType && resolvedCatId == item.category?.id
+                                                }
+                                            }
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(start = 42.dp, end = 6.dp, top = 2.dp, bottom = 4.dp),
+                                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                                            ) {
+                                                catTxs.take(6).forEach { tx ->
+                                                    val accName = accountMap[tx.accountId]?.let { "${it.bankName} • ${it.name}" } ?: "Счёт"
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.SpaceBetween
+                                                    ) {
+                                                        Text(
+                                                            text = buildString {
+                                                                append(CalendarDate.fromEpochMillis(tx.timestampMillis).formatShortRu())
+                                                                append(" · ")
+                                                                append(if (tx.note.isNotBlank()) tx.note else accName)
+                                                            },
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            modifier = Modifier.weight(1f)
+                                                        )
+                                                        Spacer(Modifier.width(8.dp))
+                                                        Text(
+                                                            text = MoneyFormatter.formatKopecks(tx.amountKopecks),
+                                                            style = MoneyTextStyles.caption
+                                                        )
+                                                    }
+                                                }
+                                                if (catTxs.size > 6) {
+                                                    Text(
+                                                        text = "+ ещё ${catTxs.size - 6} оп.",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.primary
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if (activeBreakdown.size > 5) {
+                                TextButton(
+                                    onClick = { showAllCategories = !showAllCategories },
+                                    modifier = Modifier.align(Alignment.End)
+                                ) {
+                                    Text(if (showAllCategories) "Свернуть" else "Все категории (${activeBreakdown.size})")
+                                }
+                            }
+                        }
                     }
                 }
             }
-        }
 
-        // Expense Breakdown by Bank / Account
-        if (snapshot.expenseByAccount.isNotEmpty()) {
-            item(key = "by_bank_breakdown") {
-                Surface(
-                    shape = RoundedCornerShape(22.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+            // Compact Dynamics Bar Chart
+            if (snapshot.barSeries.any { it.incomeKopecks > 0L || it.expenseKopecks > 0L }) {
+                item(key = "bar_dynamics") {
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("Расходы по банкам и счетам", style = MaterialTheme.typography.titleMedium)
-                        snapshot.expenseByAccount.forEach { acc ->
-                            val dotColor = Color(acc.colorHex)
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(10.dp)
-                                                .clip(CircleShape)
-                                                .background(dotColor)
-                                        )
-                                        Text(
-                                            text = if (acc.bankName.isNotBlank() && acc.bankName != acc.title) {
-                                                "${acc.bankName} • ${acc.title}"
-                                            } else {
-                                                acc.title
-                                            },
-                                            style = MaterialTheme.typography.titleSmall
-                                        )
-                                    }
-                                    Text(
-                                        text = "${MoneyFormatter.formatKopecks(acc.amountKopecks)} (${"%.0f".format(acc.sharePercent)}%)",
-                                        style = MoneyTextStyles.small
-                                    )
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Динамика за период", style = MaterialTheme.typography.titleSmall)
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    LegendDot("Доход", financeColors.income)
+                                    LegendDot("Расход", financeColors.expense)
                                 }
-                                LinearProgressIndicator(
-                                    progress = { (acc.sharePercent / 100f).coerceIn(0f, 1f) },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(5.dp)
-                                        .clip(RoundedCornerShape(3.dp)),
-                                    color = dotColor,
-                                    trackColor = MaterialTheme.colorScheme.surfaceVariant,
-                                    strokeCap = StrokeCap.Round
+                            }
+                            IncomeExpenseBarChart(
+                                points = snapshot.barSeries,
+                                incomeColor = financeColors.income,
+                                expenseColor = financeColors.expense
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Collapsible Expense Breakdown by Bank / Account
+            if (snapshot.expenseByAccount.isNotEmpty()) {
+                item(key = "by_bank_breakdown") {
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { showBankBreakdown = !showBankBreakdown }
+                                    .padding(vertical = 4.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Расходы по банкам (${snapshot.expenseByAccount.size})", style = MaterialTheme.typography.titleSmall)
+                                Icon(
+                                    imageVector = if (showBankBreakdown) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                    contentDescription = if (showBankBreakdown) "Свернуть" else "Развернуть",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
                                 )
+                            }
+                            AnimatedVisibility(visible = showBankBreakdown) {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    snapshot.expenseByAccount.forEach { acc ->
+                                        val dotColor = Color(acc.colorHex)
+                                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                    modifier = Modifier.weight(1f)
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(8.dp)
+                                                            .clip(CircleShape)
+                                                            .background(dotColor)
+                                                    )
+                                                    Text(
+                                                        text = if (acc.bankName.isNotBlank() && acc.bankName != acc.title) {
+                                                            "${acc.bankName} • ${acc.title}"
+                                                        } else {
+                                                            acc.title
+                                                        },
+                                                        style = MaterialTheme.typography.labelLarge,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                                Text(
+                                                    text = "${MoneyFormatter.formatKopecks(acc.amountKopecks)} (${"%.0f".format(acc.sharePercent)}%)",
+                                                    style = MoneyTextStyles.caption
+                                                )
+                                            }
+                                            LinearProgressIndicator(
+                                                progress = { (acc.sharePercent / 100f).coerceIn(0f, 1f) },
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(4.dp)
+                                                    .clip(RoundedCornerShape(2.dp)),
+                                                color = dotColor,
+                                                trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                                                strokeCap = StrokeCap.Round
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -524,14 +594,14 @@ private fun MetricMiniCard(
     modifier: Modifier = Modifier
 ) {
     Surface(
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = modifier
     ) {
         Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             Text(
                 text = label,
@@ -572,7 +642,7 @@ private fun MiniToggleChip(
             text = label,
             style = MaterialTheme.typography.labelMedium,
             color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
         )
     }
 }
@@ -587,7 +657,7 @@ private fun CategoryDonutChart(
 ) {
     val animProgress by animateFloatAsState(
         targetValue = 1f,
-        animationSpec = tween(durationMillis = 550),
+        animationSpec = tween(durationMillis = 480),
         label = "donut_sweep"
     )
     val trackColor = MaterialTheme.colorScheme.surfaceVariant
@@ -595,13 +665,13 @@ private fun CategoryDonutChart(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(216.dp),
+            .height(176.dp),
         contentAlignment = Alignment.Center
     ) {
-        Canvas(modifier = Modifier.size(204.dp)) {
+        Canvas(modifier = Modifier.size(168.dp)) {
             val diameter = min(size.width, size.height)
-            val strokeWidth = diameter * 0.17f
-            val inset = strokeWidth / 2f + 6.dp.toPx()
+            val strokeWidth = diameter * 0.16f
+            val inset = strokeWidth / 2f + 4.dp.toPx()
             val arcSize = Size(diameter - inset * 2, diameter - inset * 2)
             val topLeft = Offset((size.width - arcSize.width) / 2f, (size.height - arcSize.height) / 2f)
 
@@ -624,7 +694,7 @@ private fun CategoryDonutChart(
                 val sweep = (rawSweep - gapDeg).coerceAtLeast(minOf(rawSweep, 1.5f))
                 val isFocused = highlightedIndex == -1 || highlightedIndex == idx
                 val baseColor = Color(item.colorHex)
-                val activeStroke = if (highlightedIndex == idx) strokeWidth * 1.18f else strokeWidth
+                val activeStroke = if (highlightedIndex == idx) strokeWidth * 1.16f else strokeWidth
 
                 drawArc(
                     color = if (isFocused) baseColor else baseColor.copy(alpha = 0.25f),
@@ -641,20 +711,19 @@ private fun CategoryDonutChart(
 
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.padding(horizontal = 36.dp)
+            modifier = Modifier.padding(horizontal = 32.dp)
         ) {
             Text(
                 text = centerTitle,
-                style = MaterialTheme.typography.labelMedium,
+                style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center
             )
-            Spacer(Modifier.height(2.dp))
             Text(
                 text = centerAmount,
-                style = MoneyTextStyles.medium,
+                style = MoneyTextStyles.small,
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -679,21 +748,20 @@ private fun IncomeExpenseBarChart(
     }
     val gridColor = MaterialTheme.colorScheme.outlineVariant
 
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(132.dp)
+                .height(108.dp)
         ) {
             val count = points.size.coerceAtLeast(1)
             val groupWidth = size.width / count
-            val barWidth = (groupWidth * 0.28f).coerceIn(6.dp.toPx(), 18.dp.toPx())
+            val barWidth = (groupWidth * 0.28f).coerceIn(6.dp.toPx(), 16.dp.toPx())
             val gap = (barWidth * 0.25f).coerceAtLeast(2.dp.toPx())
-            val chartHeight = size.height - 8.dp.toPx()
+            val chartHeight = size.height - 6.dp.toPx()
 
-            // Horizontal hairline guides
             listOf(0f, 0.5f, 1f).forEach { frac ->
-                val y = chartHeight * frac + 4.dp.toPx()
+                val y = chartHeight * frac + 3.dp.toPx()
                 drawLine(
                     color = gridColor.copy(alpha = 0.6f),
                     start = Offset(0f, y),
@@ -711,18 +779,18 @@ private fun IncomeExpenseBarChart(
                     val h = incHeight.coerceAtLeast(3.dp.toPx())
                     drawRoundRect(
                         color = incomeColor,
-                        topLeft = Offset(centerX - barWidth - gap / 2f, chartHeight - h + 4.dp.toPx()),
+                        topLeft = Offset(centerX - barWidth - gap / 2f, chartHeight - h + 3.dp.toPx()),
                         size = Size(barWidth, h),
-                        cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+                        cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx())
                     )
                 }
                 if (expHeight > 0f) {
                     val h = expHeight.coerceAtLeast(3.dp.toPx())
                     drawRoundRect(
                         color = expenseColor,
-                        topLeft = Offset(centerX + gap / 2f, chartHeight - h + 4.dp.toPx()),
+                        topLeft = Offset(centerX + gap / 2f, chartHeight - h + 3.dp.toPx()),
                         size = Size(barWidth, h),
-                        cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+                        cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx())
                     )
                 }
             }
@@ -751,7 +819,7 @@ private fun LegendDot(label: String, color: Color) {
     ) {
         Box(
             modifier = Modifier
-                .size(8.dp)
+                .size(7.dp)
                 .clip(CircleShape)
                 .background(color)
         )

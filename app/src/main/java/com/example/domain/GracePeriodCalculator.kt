@@ -232,6 +232,18 @@ object GracePeriodCalculator {
         )
     }
 
+    fun upcomingMinPaymentDates(
+        card: CreditCardEntity,
+        today: CalendarDate = CalendarDate.today()
+    ): List<CalendarDate> {
+        if (card.currentDebtKopecks <= 0L) return emptyList()
+        return when (GraceMode.fromKey(card.graceMode)) {
+            GraceMode.STATEMENT_BASED -> computeStatementBasedDates(card, today).third
+            GraceMode.PURCHASE_BASED -> computePurchaseBasedDates(card, today).third
+            GraceMode.CALENDAR_MONTH_END -> emptyList()
+        }
+    }
+
     private fun computeCalendarMonthEndDates(
         card: CreditCardEntity,
         today: CalendarDate

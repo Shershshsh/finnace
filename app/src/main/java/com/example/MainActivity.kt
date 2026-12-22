@@ -67,6 +67,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.domain.CalendarDate
 import com.example.data.local.AccountEntity
 import com.example.data.local.AppDatabase
+import com.example.data.local.CreditCardEntity
 import com.example.data.local.PreferencesStore
 import com.example.data.local.ThemeMode
 import com.example.data.local.TransactionType
@@ -75,6 +76,7 @@ import com.example.telemetry.AppTelemetry
 import com.example.ui.BalanceViewModel
 import com.example.ui.QuickAddPrefill
 import com.example.ui.components.AccountEditorDialog
+import com.example.ui.components.CreditCardEditorSheet
 import com.example.ui.components.InAppUpdateDialog
 import com.example.ui.components.QuickTransactionSheet
 import com.example.ui.screens.AccountsSettingsScreen
@@ -144,6 +146,7 @@ private fun BalanceAppShell(
 
     var currentTab by remember { mutableStateOf(MainTab.OVERVIEW) }
     var carouselSubTab by remember { mutableIntStateOf(0) }
+    var analyticsMainTab by remember { mutableIntStateOf(0) }
 
     var showQuickAdd by remember { mutableStateOf(false) }
     var quickAddPrefill by remember { mutableStateOf(QuickAddPrefill()) }
@@ -151,6 +154,9 @@ private fun BalanceAppShell(
     var showAccountDialog by remember { mutableStateOf(false) }
     var editingAccount by remember { mutableStateOf<AccountEntity?>(null) }
     var preselectedBank by remember { mutableStateOf<String?>(null) }
+
+    var showSharedCreditCardSheet by remember { mutableStateOf(false) }
+    var editingSharedCreditCard by remember { mutableStateOf<CreditCardEntity?>(null) }
 
     fun selectTab(tab: MainTab, source: String) {
         if (currentTab != tab) {
@@ -414,13 +420,22 @@ private fun BalanceAppShell(
                                 onToggleDepositClosed = viewModel::toggleDepositClosed,
                                 onDeleteDeposit = viewModel::deleteDeposit,
                                 onAddSavingsMovement = viewModel::addSavingsMovement,
-                                onDeleteSavingsMovement = viewModel::deleteSavingsMovement
+                                onDeleteSavingsMovement = viewModel::deleteSavingsMovement,
+                                onOpenCarouselAnalytics = {
+                                    analyticsMainTab = 1
+                                    selectTab(MainTab.ANALYTICS, source = "carousel_analytics_pill")
+                                }
                             )
 
                             MainTab.ANALYTICS -> AnalyticsScreen(
                                 uiState = uiState,
+                                initialMainTab = analyticsMainTab,
                                 onSelectPeriod = viewModel::setAnalyticsPeriod,
-                                onShiftPeriod = viewModel::shiftAnalyticsPeriod
+                                onShiftPeriod = viewModel::shiftAnalyticsPeriod,
+                                onOpenCarouselSubTab = { subTab ->
+                                    carouselSubTab = subTab
+                                    selectTab(MainTab.CAROUSEL, source = "carousel_analytics_jump")
+                                }
                             )
 
                             MainTab.ACCOUNTS -> AccountsSettingsScreen(
@@ -444,6 +459,19 @@ private fun BalanceAppShell(
                                     )
                                 },
                                 onArchiveAccount = viewModel::archiveAccount,
+                                onAddCreditCard = {
+                                    editingSharedCreditCard = null
+                                    showSharedCreditCardSheet = true
+                                    AppTelemetry.logEvent("card_editor_opened", mapOf("mode" to "new", "source" to "settings"))
+                                },
+                                onEditCreditCard = { card ->
+                                    editingSharedCreditCard = card
+                                    showSharedCreditCardSheet = true
+                                    AppTelemetry.logEvent(
+                                        "card_editor_opened",
+                                        mapOf("mode" to "edit", "card_id" to card.id, "source" to "settings")
+                                    )
+                                },
                                 onAddCategory = viewModel::addCustomCategory,
                                 onDeleteCategory = viewModel::deleteCustomCategory,
                                 onCreditRemindersToggle = viewModel::setCreditRemindersEnabled,
@@ -474,16 +502,21 @@ private fun BalanceAppShell(
     }
 
     if (showQuickAdd) {
-        val sheetAccounts = remember(uiState.activeAccounts, uiState.allAccounts, quickAddPrefill) {
-            val activeIds = uiState.activeAccounts.mapTo(HashSet()) { it.id }
+        val rankedAccounts = uiState.usageRanked.allAccountsByUsage.ifEmpty { uiState.activeAccounts }
+        val rankedCategories = remember(uiState.usageRanked, uiState.categories) {
+            val combined = uiState.usageRanked.expenseCategoriesByUsage + uiState.usageRanked.incomeCategoriesByUsage
+            combined.ifEmpty { uiState.categories }
+        }
+        val sheetAccounts = remember(rankedAccounts, uiState.allAccounts, quickAddPrefill) {
+            val activeIds = rankedAccounts.mapTo(HashSet()) { it.id }
             val extras = listOfNotNull(quickAddPrefill.sourceAccountId, quickAddPrefill.targetAccountId)
                 .filter { it !in activeIds }
                 .mapNotNull { id -> uiState.allAccounts.firstOrNull { it.id == id } }
-            uiState.activeAccounts + extras
+            rankedAccounts + extras
         }
         QuickTransactionSheet(
             accounts = sheetAccounts,
-            categories = uiState.categories,
+            categories = rankedCategories,
             prefill = quickAddPrefill,
             today = uiState.today,
             onDismiss = {
@@ -496,6 +529,12 @@ private fun BalanceAppShell(
                 preselectedBank = null
                 showAccountDialog = true
                 AppTelemetry.logEvent("account_editor_opened", mapOf("mode" to "new", "source" to "quick_add_empty"))
+            },
+            onRequestCreateCreditCard = {
+                showQuickAdd = false
+                editingSharedCreditCard = null
+                showSharedCreditCardSheet = true
+                AppTelemetry.logEvent("card_editor_opened", mapOf("mode" to "new", "source" to "quick_add_empty"))
             },
             onSubmit = { editingId, type, amount, accId, targetId, catId, date, note ->
                 if (editingId != null) {
@@ -512,6 +551,15 @@ private fun BalanceAppShell(
         AccountEditorDialog(
             existingAccount = editingAccount,
             preselectedBank = preselectedBank,
+            onSwitchToCreditCard = if (editingAccount == null) {
+                {
+                    showAccountDialog = false
+                    editingSharedCreditCard = null
+                    showSharedCreditCardSheet = true
+                }
+            } else {
+                null
+            },
             onDismiss = { showAccountDialog = false },
             onSave = { name, bank, type, balanceKopecks, colorHex ->
                 val existing = editingAccount
@@ -529,6 +577,23 @@ private fun BalanceAppShell(
                     )
                 }
                 showAccountDialog = false
+            }
+        )
+    }
+
+    if (showSharedCreditCardSheet) {
+        CreditCardEditorSheet(
+            existingCard = editingSharedCreditCard,
+            onDismiss = { showSharedCreditCardSheet = false },
+            onDelete = { id ->
+                viewModel.deleteCreditCard(id)
+                showSharedCreditCardSheet = false
+            },
+            onSave = { id, bank, name, limit, debt, mode, graceDays, stmtDay, payWindow, graceStart, minDay, minBps, reminders, colorHex ->
+                viewModel.saveCreditCard(
+                    id, bank, name, limit, debt, mode, graceDays, stmtDay, payWindow, graceStart, minDay, minBps, reminders, colorHex
+                )
+                showSharedCreditCardSheet = false
             }
         )
     }

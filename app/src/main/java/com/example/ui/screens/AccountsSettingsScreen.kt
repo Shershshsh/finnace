@@ -1,9 +1,11 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -24,10 +26,15 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Archive
+import androidx.compose.material.icons.outlined.Category
+import androidx.compose.material.icons.outlined.CreditCard
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.Unarchive
 import androidx.compose.material3.AlertDialog
@@ -58,18 +65,20 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import android.net.Uri
 import com.example.data.backup.BackupSnapshot
 import com.example.data.local.AccountEntity
 import com.example.data.local.AccountType
+import com.example.data.local.CreditCardEntity
 import com.example.data.local.TransactionType
 import com.example.domain.BankPresets
+import com.example.domain.CreditCardStatus
 import com.example.domain.MoneyFormatter
 import com.example.notifications.NotificationHelper
 import com.example.telemetry.AppTelemetry
 import com.example.ui.BalanceUiState
 import com.example.ui.components.CategoryIcons
 import com.example.ui.components.UpdateAndBackupCard
+import com.example.ui.theme.LocalFinanceColors
 import com.example.ui.theme.MoneyTextStyles
 import com.example.updater.AppUpdateState
 
@@ -79,6 +88,8 @@ fun AccountsSettingsScreen(
     onAddAccount: () -> Unit,
     onEditAccount: (AccountEntity) -> Unit,
     onArchiveAccount: (Long, Boolean) -> Unit,
+    onAddCreditCard: () -> Unit = {},
+    onEditCreditCard: (CreditCardEntity) -> Unit = {},
     onAddCategory: (name: String, type: String, iconKey: String, colorHex: Long) -> Unit,
     onDeleteCategory: (Long) -> Unit,
     onCreditRemindersToggle: (Boolean) -> Unit,
@@ -95,8 +106,13 @@ fun AccountsSettingsScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val financeColors = LocalFinanceColors.current
     var hasNotifPermission by remember { mutableStateOf(NotificationHelper.hasNotificationPermission(context)) }
     var showCategoryDialog by remember { mutableStateOf(false) }
+
+    var showArchived by remember { mutableStateOf(false) }
+    var showNotifications by remember { mutableStateOf(false) }
+    var showCategories by remember { mutableStateOf(false) }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -108,69 +124,103 @@ fun AccountsSettingsScreen(
         )
     }
 
-    val activeAccounts = remember(uiState.allAccounts) { uiState.allAccounts.filter { !it.isArchived } }
+    val debitAccounts = remember(uiState.allAccounts) {
+        uiState.allAccounts.filter { !it.isArchived && it.type != AccountType.CREDIT }
+    }
+    val creditAccounts = remember(uiState.allAccounts) {
+        uiState.allAccounts.filter { !it.isArchived && it.type == AccountType.CREDIT }
+    }
+    val creditStatusByAccountId = remember(uiState.creditCards) {
+        uiState.creditCards.associateBy { it.card.accountId }
+    }
     val archivedAccounts = remember(uiState.allAccounts) { uiState.allAccounts.filter { it.isArchived } }
     val customCategories = remember(uiState.categories) { uiState.categories.filter { it.isCustom } }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 96.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Header
+        // Compact Header
         item(key = "settings_header") {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
-                    Text(
-                        text = "Счета и настройки",
-                        style = MaterialTheme.typography.headlineLarge
-                    )
-                    Text(
-                        text = "Банки, категории и уведомления",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+                Text(
+                    text = "Счета и настройки",
+                    style = MaterialTheme.typography.headlineMedium,
+                    modifier = Modifier.weight(1f)
+                )
                 FilledTonalButton(
                     onClick = onAddAccount,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                     modifier = Modifier.testTag("settings_add_account_btn")
                 ) {
-                    Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("Счёт")
                 }
             }
         }
 
-        // Active Accounts List
-        item(key = "accounts_list") {
+        // GROUP 1: Debit, Savings & Cash Accounts ("Дебетовые и наличные")
+        item(key = "debit_accounts_list") {
             Surface(
-                shape = RoundedCornerShape(20.dp),
+                shape = RoundedCornerShape(16.dp),
                 color = MaterialTheme.colorScheme.surface,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("settings_debit_accounts_section")
             ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Активные счета и карты (${activeAccounts.size})", style = MaterialTheme.typography.titleMedium)
-                    if (activeAccounts.isEmpty()) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.AccountBalanceWallet,
+                                contentDescription = null,
+                                tint = financeColors.income,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Дебетовые и наличные (${debitAccounts.size})",
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                        }
                         Text(
-                            text = "Счета ещё не добавлены. Нажмите «+ Счёт», чтобы добавить карты Т-Банка, Сбера, Альфа-Банка, ВТБ или наличные.",
+                            text = MoneyFormatter.formatCompactKopecks(uiState.ownFundsKopecks),
+                            style = MoneyTextStyles.small,
+                            color = financeColors.income
+                        )
+                    }
+
+                    if (debitAccounts.isEmpty()) {
+                        Text(
+                            text = "Собственные счета ещё не добавлены. Нажмите «+ Счёт», чтобы добавить карты Т-Банка, Сбера, Альфа-Банка или наличные.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     } else {
-                        activeAccounts.forEachIndexed { idx, acc ->
-                            AccountSettingsRow(
+                        debitAccounts.forEachIndexed { idx, acc ->
+                            DebitAccountSettingsRow(
                                 account = acc,
                                 onEdit = { onEditAccount(acc) },
                                 onToggleArchive = { onArchiveAccount(acc.id, true) }
                             )
-                            if (idx < activeAccounts.lastIndex) {
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                            if (idx < debitAccounts.lastIndex) {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                             }
                         }
                     }
@@ -178,220 +228,389 @@ fun AccountsSettingsScreen(
             }
         }
 
-        // Archived Accounts (if any)
+        // GROUP 2: Credit Card Accounts ("Кредитные карты", 1:1 synced with Carousel)
+        item(key = "credit_accounts_list") {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("settings_credit_accounts_section")
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.CreditCard,
+                                contentDescription = null,
+                                tint = financeColors.expense,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Column {
+                                Text(
+                                    text = "Кредитные карты (${creditAccounts.size})",
+                                    style = MaterialTheme.typography.titleSmall
+                                )
+                                Text(
+                                    text = "Синхронизированы с «Каруселью»",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        TextButton(
+                            onClick = onAddCreditCard,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            modifier = Modifier.testTag("settings_add_credit_card_btn")
+                        ) {
+                            Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(2.dp))
+                            Text("Кредитка", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+
+                    if (creditAccounts.isEmpty()) {
+                        Text(
+                            text = "Кредитных карт пока нет. Добавьте кредитку здесь или в разделе «Карусель» — она автоматически появится в обоих местах.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        creditAccounts.forEachIndexed { idx, acc ->
+                            val status = creditStatusByAccountId[acc.id]
+                            CreditAccountSettingsRow(
+                                account = acc,
+                                status = status,
+                                onEdit = {
+                                    if (status != null) {
+                                        onEditCreditCard(status.card)
+                                    } else {
+                                        onEditAccount(acc)
+                                    }
+                                }
+                            )
+                            if (idx < creditAccounts.lastIndex) {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Collapsible Archived Accounts (if any)
         if (archivedAccounts.isNotEmpty()) {
             item(key = "archived_accounts") {
                 Surface(
-                    shape = RoundedCornerShape(20.dp),
+                    shape = RoundedCornerShape(16.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = "Архив (${archivedAccounts.size})",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { showArchived = !showArchived }
+                                .padding(vertical = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Архив счетов (${archivedAccounts.size})",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Icon(
+                                imageVector = if (showArchived) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                contentDescription = if (showArchived) "Свернуть архив" else "Открыть архив",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        AnimatedVisibility(visible = showArchived) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                archivedAccounts.forEach { acc ->
+                                    val isOrphanedCredit = acc.type == AccountType.CREDIT &&
+                                        uiState.creditCards.none { it.card.accountId == acc.id }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(acc.name, style = MaterialTheme.typography.bodySmall)
+                                            Text(
+                                                text = if (isOrphanedCredit) {
+                                                    "${acc.bankName} · Удалённая кредитка"
+                                                } else {
+                                                    "${acc.bankName} · ${MoneyFormatter.formatKopecks(acc.balanceKopecks)}"
+                                                },
+                                                style = MoneyTextStyles.caption,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        if (!isOrphanedCredit) {
+                                            IconButton(onClick = { onArchiveAccount(acc.id, false) }) {
+                                                Icon(Icons.Outlined.Unarchive, contentDescription = "Восстановить счёт")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Collapsible Key-Date Notifications Settings
+        item(key = "notifications_section") {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { showNotifications = !showNotifications }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                Icons.Outlined.NotificationsActive,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Column {
+                                Text("Уведомления", style = MaterialTheme.typography.titleSmall)
+                                val summary = when {
+                                    uiState.preferences.creditRemindersEnabled && uiState.preferences.depositRemindersEnabled -> "Кредитки и вклады включены"
+                                    uiState.preferences.creditRemindersEnabled -> "Только кредитки"
+                                    uiState.preferences.depositRemindersEnabled -> "Только вклады"
+                                    else -> "Выключены"
+                                }
+                                Text(
+                                    text = summary,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Icon(
+                            imageVector = if (showNotifications) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                            contentDescription = if (showNotifications) "Свернуть уведомления" else "Настроить уведомления",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
                         )
-                        archivedAccounts.forEach { acc ->
-                            val isOrphanedCredit = acc.type == AccountType.CREDIT &&
-                                uiState.creditCards.none { it.card.accountId == acc.id }
+                    }
+
+                    AnimatedVisibility(visible = showNotifications) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                            if (!hasNotifPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                OutlinedButton(
+                                    onClick = {
+                                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("request_notif_permission_btn")
+                                ) {
+                                    Text("Разрешить системные уведомления")
+                                }
+                            }
+
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(acc.name, style = MaterialTheme.typography.bodyMedium)
+                                    Text("Кредитная карусель", style = MaterialTheme.typography.labelLarge)
                                     Text(
-                                        text = if (isOrphanedCredit) {
-                                            "${acc.bankName} • Удалённая кредитка"
-                                        } else {
-                                            "${acc.bankName} • ${MoneyFormatter.formatKopecks(acc.balanceKopecks)}"
-                                        },
-                                        style = MoneyTextStyles.caption,
+                                        text = "Мин. платежи и конец грейса",
+                                        style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
-                                if (!isOrphanedCredit) {
-                                    IconButton(onClick = { onArchiveAccount(acc.id, false) }) {
-                                        Icon(Icons.Outlined.Unarchive, contentDescription = "Восстановить счёт")
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Key-Date Notifications Settings
-        item(key = "notifications_section") {
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            Icons.Outlined.NotificationsActive,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                        Text("Уведомления о ключевых датах", style = MaterialTheme.typography.titleMedium)
-                    }
-
-                    if (!hasNotifPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        OutlinedButton(
-                            onClick = {
-                                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("request_notif_permission_btn")
-                        ) {
-                            Text("Разрешить системные уведомления")
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Кредитная карусель", style = MaterialTheme.typography.titleSmall)
-                            Text(
-                                text = "Напоминать о минимальных платежах и конце грейса",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Switch(
-                            checked = uiState.preferences.creditRemindersEnabled,
-                            onCheckedChange = onCreditRemindersToggle
-                        )
-                    }
-
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Сроки вкладов", style = MaterialTheme.typography.titleSmall)
-                            Text(
-                                text = "За 7, 3, 1 день и в день закрытия вклада",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Switch(
-                            checked = uiState.preferences.depositRemindersEnabled,
-                            onCheckedChange = onDepositRemindersToggle
-                        )
-                    }
-
-                    OutlinedButton(
-                        onClick = {
-                            if (!NotificationHelper.hasNotificationPermission(context) &&
-                                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
-                            ) {
-                                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                            } else {
-                                val shown = NotificationHelper.showNotification(
-                                    context = context,
-                                    channelId = NotificationHelper.CHANNEL_DEPOSIT,
-                                    notificationId = 9999,
-                                    title = "finnace: напоминания активны",
-                                    body = "Уведомления о платежах по кредиткам и закрытии вкладов работают корректно."
-                                )
-                                AppTelemetry.logEvent("notification_test_sent", mapOf("shown" to shown))
-                                onShowLocalMessage(
-                                    if (shown) "Тестовое уведомление отправлено"
-                                    else "Разрешите уведомления в настройках Android"
+                                Switch(
+                                    checked = uiState.preferences.creditRemindersEnabled,
+                                    onCheckedChange = onCreditRemindersToggle
                                 )
                             }
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("send_test_notification_btn")
-                    ) {
-                        Text("Проверить уведомление")
-                    }
-                }
-            }
-        }
 
-        // Custom Categories Management
-        item(key = "categories_section") {
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("Свои категории", style = MaterialTheme.typography.titleMedium)
-                        TextButton(
-                            onClick = { showCategoryDialog = true },
-                            modifier = Modifier.testTag("add_custom_category_btn")
-                        ) {
-                            Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Создать")
-                        }
-                    }
-                    if (customCategories.isEmpty()) {
-                        Text(
-                            text = "Базовые категории уже настроены. При желании добавьте собственные категории трат или доходов.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    } else {
-                        customCategories.forEach { cat ->
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = CategoryIcons.forKey(cat.iconKey),
-                                        contentDescription = cat.name,
-                                        tint = Color(cat.colorHex),
-                                        modifier = Modifier.size(20.dp)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Сроки вкладов и %", style = MaterialTheme.typography.labelLarge)
+                                    Text(
+                                        text = "За 7, 3, 1 день и в день события",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
-                                    Column {
-                                        Text(cat.name, style = MaterialTheme.typography.titleSmall)
-                                        Text(
-                                            text = if (cat.type == TransactionType.INCOME) "Доход" else "Расход",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                                Switch(
+                                    checked = uiState.preferences.depositRemindersEnabled,
+                                    onCheckedChange = onDepositRemindersToggle
+                                )
+                            }
+
+                            OutlinedButton(
+                                onClick = {
+                                    if (!NotificationHelper.hasNotificationPermission(context) &&
+                                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                                    ) {
+                                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    } else {
+                                        val shown = NotificationHelper.showNotification(
+                                            context = context,
+                                            channelId = NotificationHelper.CHANNEL_DEPOSIT,
+                                            notificationId = 9999,
+                                            title = "finnace: напоминания активны",
+                                            body = "Уведомления о платежах по кредиткам и закрытии вкладов работают корректно."
+                                        )
+                                        AppTelemetry.logEvent("notification_test_sent", mapOf("shown" to shown))
+                                        onShowLocalMessage(
+                                            if (shown) "Тестовое уведомление отправлено"
+                                            else "Разрешите уведомления в настройках Android"
                                         )
                                     }
-                                }
-                                IconButton(onClick = { onDeleteCategory(cat.id) }) {
-                                    Icon(
-                                        Icons.Outlined.DeleteOutline,
-                                        contentDescription = "Удалить категорию",
-                                        tint = MaterialTheme.colorScheme.error
-                                    )
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("send_test_notification_btn")
+                            ) {
+                                Text("Проверить уведомление")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Collapsible Custom Categories Management
+        item(key = "categories_section") {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { showCategories = !showCategories }
+                            .padding(vertical = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Category,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text("Свои категории (${customCategories.size})", style = MaterialTheme.typography.titleSmall)
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(
+                                onClick = { showCategoryDialog = true },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                modifier = Modifier.testTag("add_custom_category_btn")
+                            ) {
+                                Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(2.dp))
+                                Text("Создать", style = MaterialTheme.typography.labelMedium)
+                            }
+                            Icon(
+                                imageVector = if (showCategories) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                contentDescription = if (showCategories) "Свернуть категории" else "Показать категории",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                    AnimatedVisibility(visible = showCategories) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                            if (customCategories.isEmpty()) {
+                                Text(
+                                    text = "Базовые категории уже настроены. Нажмите «Создать», чтобы добавить свою.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            } else {
+                                customCategories.forEach { cat ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = CategoryIcons.forKey(cat.iconKey),
+                                                contentDescription = cat.name,
+                                                tint = Color(cat.colorHex),
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Column {
+                                                Text(cat.name, style = MaterialTheme.typography.labelLarge)
+                                                Text(
+                                                    text = if (cat.type == TransactionType.INCOME) "Доход" else "Расход",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        }
+                                        IconButton(onClick = { onDeleteCategory(cat.id) }) {
+                                            Icon(
+                                                Icons.Outlined.DeleteOutline,
+                                                contentDescription = "Удалить категорию",
+                                                tint = MaterialTheme.colorScheme.error,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -429,7 +648,7 @@ fun AccountsSettingsScreen(
 }
 
 @Composable
-private fun AccountSettingsRow(
+private fun DebitAccountSettingsRow(
     account: AccountEntity,
     onEdit: () -> Unit,
     onToggleArchive: () -> Unit
@@ -438,20 +657,20 @@ private fun AccountSettingsRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 4.dp),
+            .padding(vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Box(
             modifier = Modifier
-                .size(36.dp)
+                .size(32.dp)
                 .clip(CircleShape)
                 .background(bankColor.copy(alpha = 0.16f)),
             contentAlignment = Alignment.Center
         ) {
             Text(
                 text = BankPresets.shortCodeForBank(account.bankName),
-                style = MaterialTheme.typography.labelLarge,
+                style = MaterialTheme.typography.labelMedium,
                 color = bankColor
             )
         }
@@ -463,22 +682,93 @@ private fun AccountSettingsRow(
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = "${account.bankName} • ${AccountType.labelRu(account.type)}",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                text = "${account.bankName} · ${AccountType.labelRu(account.type)}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
         Text(
             text = MoneyFormatter.formatKopecks(account.balanceKopecks),
             style = MoneyTextStyles.small
         )
-        if (account.type != AccountType.CREDIT) {
-            IconButton(onClick = onEdit) {
-                Icon(Icons.Outlined.Edit, contentDescription = "Изменить счёт", modifier = Modifier.size(18.dp))
-            }
-            IconButton(onClick = onToggleArchive) {
-                Icon(Icons.Outlined.Archive, contentDescription = "В архив", modifier = Modifier.size(18.dp))
-            }
+        IconButton(onClick = onEdit) {
+            Icon(Icons.Outlined.Edit, contentDescription = "Изменить счёт", modifier = Modifier.size(18.dp))
+        }
+        IconButton(onClick = onToggleArchive) {
+            Icon(Icons.Outlined.Archive, contentDescription = "В архив", modifier = Modifier.size(18.dp))
+        }
+    }
+}
+
+@Composable
+private fun CreditAccountSettingsRow(
+    account: AccountEntity,
+    status: CreditCardStatus?,
+    onEdit: () -> Unit
+) {
+    val financeColors = LocalFinanceColors.current
+    val bankColor = Color(account.colorHex)
+    val debt = status?.card?.currentDebtKopecks ?: 0L
+    val limit = status?.card?.creditLimitKopecks ?: account.balanceKopecks
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onEdit)
+            .padding(vertical = 2.dp)
+            .testTag("settings_credit_row_${account.id}"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(32.dp)
+                .clip(CircleShape)
+                .background(bankColor.copy(alpha = 0.16f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = BankPresets.shortCodeForBank(account.bankName),
+                style = MaterialTheme.typography.labelMedium,
+                color = bankColor
+            )
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = account.name,
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = if (debt > 0L) {
+                    "${account.bankName} · Долг ${MoneyFormatter.formatCompactKopecks(debt)} из ${MoneyFormatter.formatCompactKopecks(limit)}"
+                } else {
+                    "${account.bankName} · Лимит ${MoneyFormatter.formatCompactKopecks(limit)}"
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = if (debt > 0L) financeColors.expense else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Column(horizontalAlignment = Alignment.End) {
+            Text(
+                text = MoneyFormatter.formatCompactKopecks(account.balanceKopecks),
+                style = MoneyTextStyles.small,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = "доступно",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        IconButton(onClick = onEdit) {
+            Icon(Icons.Outlined.Edit, contentDescription = "Условия кредитной карты", modifier = Modifier.size(18.dp))
         }
     }
 }

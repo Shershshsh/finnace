@@ -17,11 +17,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Analytics
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.CheckCircleOutline
 import androidx.compose.material.icons.outlined.CreditCard
@@ -33,9 +36,9 @@ import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material.icons.outlined.Savings
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -67,6 +70,8 @@ import com.example.data.local.CreditCardEntity
 import com.example.data.local.DepositEntity
 import com.example.domain.BankPresets
 import com.example.domain.CalendarDate
+import com.example.domain.CardCoverageStatus
+import com.example.domain.CarouselAnalyticsSnapshot
 import com.example.domain.CreditCardStatus
 import com.example.domain.DepositCalculation
 import com.example.domain.DepositProductType
@@ -82,6 +87,13 @@ import com.example.ui.components.DepositEditorSheet
 import com.example.ui.components.SavingsMovementDialog
 import com.example.ui.theme.LocalFinanceColors
 import com.example.ui.theme.MoneyTextStyles
+
+private enum class ScheduleFilter(val labelRu: String) {
+    ALL("Все"),
+    CREDITS("Кредитки"),
+    MATURITY("Закрытие"),
+    PAYOUTS("Проценты")
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -112,6 +124,7 @@ fun CarouselScreen(
     onDeleteDeposit: (Long) -> Unit,
     onAddSavingsMovement: (depositId: Long, amountDeltaKopecks: Long, epochDay: Long, note: String) -> Unit = { _, _, _, _ -> },
     onDeleteSavingsMovement: (Long) -> Unit = {},
+    onOpenCarouselAnalytics: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var selectedSubTab by remember { mutableIntStateOf(initialSubTab) }
@@ -126,30 +139,47 @@ fun CarouselScreen(
     var editingDeposit by remember { mutableStateOf<DepositEntity?>(null) }
 
     var movementTarget by remember { mutableStateOf<Pair<DepositCalculation, Boolean>?>(null) }
+    var scheduleFilter by remember { mutableStateOf(ScheduleFilter.ALL) }
+
+    var expandedCardIds by remember { mutableStateOf(setOf<Long>()) }
+    var expandedDepositIds by remember { mutableStateOf(setOf<Long>()) }
 
     val subTabs = listOf("Кредитки", "График", "Вклады")
+    val carouselAnalytics = uiState.carouselAnalytics
+
+    val filteredSchedule = remember(uiState.scheduleEvents, scheduleFilter) {
+        when (scheduleFilter) {
+            ScheduleFilter.ALL -> uiState.scheduleEvents
+            ScheduleFilter.CREDITS -> uiState.scheduleEvents.filter {
+                it.type == ScheduleEventType.CREDIT_GRACE_END || it.type == ScheduleEventType.CREDIT_MIN_PAYMENT
+            }
+            ScheduleFilter.MATURITY -> uiState.scheduleEvents.filter {
+                it.type == ScheduleEventType.DEPOSIT_MATURITY
+            }
+            ScheduleFilter.PAYOUTS -> uiState.scheduleEvents.filter {
+                it.type == ScheduleEventType.SAVINGS_PAYOUT || it.type == ScheduleEventType.SAVINGS_PROMO_END
+            }
+        }
+    }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 96.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Screen header + add action
+        // Compact screen header + add action
         item(key = "carousel_header") {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Кредитная карусель",
-                        style = MaterialTheme.typography.headlineLarge
-                    )
-                    Text(
-                        text = "Грейс-периоды, график, вклады и счета",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        style = MaterialTheme.typography.headlineMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
                 when (selectedSubTab) {
@@ -159,9 +189,10 @@ fun CarouselScreen(
                             showCardSheet = true
                             AppTelemetry.logEvent("card_editor_opened", mapOf("mode" to "new", "source" to "header_btn"))
                         },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                         modifier = Modifier.testTag("carousel_add_card_btn")
                     ) {
-                        Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("Карта")
                     }
@@ -171,9 +202,10 @@ fun CarouselScreen(
                             showDepositSheet = true
                             AppTelemetry.logEvent("deposit_editor_opened", mapOf("mode" to "new", "source" to "header_btn"))
                         },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                         modifier = Modifier.testTag("carousel_add_deposit_btn")
                     ) {
-                        Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("Вклад / счёт")
                     }
@@ -200,6 +232,16 @@ fun CarouselScreen(
             }
         }
 
+        // Compact quick-jump pill to Carousel Analytics
+        if (carouselAnalytics != null && carouselAnalytics.hasAnyCarouselData) {
+            item(key = "carousel_analytics_pill") {
+                CarouselAnalyticsBannerPill(
+                    snapshot = carouselAnalytics,
+                    onClick = onOpenCarouselAnalytics
+                )
+            }
+        }
+
         when (selectedSubTab) {
             // ================= TAB 0: CREDIT CARDS =================
             0 -> {
@@ -216,7 +258,7 @@ fun CarouselScreen(
                         EmptyCarouselState(
                             icon = Icons.Outlined.CreditCard,
                             title = "Кредитных карт пока нет",
-                            subtitle = "Добавьте карты с условиями грейс-периода (от выписки или от даты покупки), чтобы контролировать все платежи без процентов.",
+                            subtitle = "Добавьте карты с условиями грейс-периода (от выписки, от покупки или до конца месяца), чтобы контролировать платежи без процентов.",
                             buttonLabel = "Добавить кредитную карту",
                             tag = "empty_add_credit_card",
                             onAction = {
@@ -227,8 +269,18 @@ fun CarouselScreen(
                     }
                 } else {
                     items(uiState.creditCards, key = { "card_${it.card.id}" }) { status ->
+                        val isExpanded = status.card.id in expandedCardIds
                         CreditCardCarouselItem(
                             status = status,
+                            coverage = carouselAnalytics?.cardCoverage?.get(status.card.id),
+                            expanded = isExpanded,
+                            onToggleExpand = {
+                                expandedCardIds = if (isExpanded) {
+                                    expandedCardIds - status.card.id
+                                } else {
+                                    expandedCardIds + status.card.id
+                                }
+                            },
                             onEdit = {
                                 editingCard = status.card
                                 showCardSheet = true
@@ -283,29 +335,55 @@ fun CarouselScreen(
                         )
                     }
                 } else {
-                    item(key = "schedule_hint") {
-                        Text(
-                            text = "Ключевые даты на ближайшие 90 дней (${uiState.scheduleEvents.size})",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    items(uiState.scheduleEvents, key = { it.id }) { event ->
-                        val linkedCard = event.creditCardId?.let { cid ->
-                            uiState.creditCards.firstOrNull { it.card.id == cid }
-                        }
-                        ScheduleEventCard(
-                            event = event,
-                            onPayClick = linkedCard?.let { status ->
-                                {
-                                    onPayCreditCard(
-                                        status.card.accountId,
-                                        event.amountKopecks,
-                                        "${event.type.labelRu}: ${status.card.cardName}"
+                    item(key = "schedule_controls") {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                items(ScheduleFilter.entries, key = { it.name }) { filter ->
+                                    FilterChip(
+                                        selected = scheduleFilter == filter,
+                                        onClick = { scheduleFilter = filter },
+                                        label = { Text(filter.labelRu) },
+                                        modifier = Modifier.testTag("schedule_filter_${filter.name}")
                                     )
                                 }
                             }
-                        )
+                            ScheduleColorLegend()
+                        }
+                    }
+
+                    if (filteredSchedule.isEmpty()) {
+                        item(key = "empty_filtered_schedule") {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "По выбранному фильтру событий в ближайшие 90 дней нет.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(14.dp)
+                                )
+                            }
+                        }
+                    } else {
+                        items(filteredSchedule, key = { it.id }) { event ->
+                            val linkedCard = event.creditCardId?.let { cid ->
+                                uiState.creditCards.firstOrNull { it.card.id == cid }
+                            }
+                            ScheduleEventCard(
+                                event = event,
+                                onPayClick = linkedCard?.let { status ->
+                                    {
+                                        onPayCreditCard(
+                                            status.card.accountId,
+                                            event.amountKopecks,
+                                            "${event.type.labelRu}: ${status.card.cardName}"
+                                        )
+                                    }
+                                }
+                            )
+                        }
                     }
                 }
             }
@@ -325,7 +403,7 @@ fun CarouselScreen(
                         EmptyCarouselState(
                             icon = Icons.Outlined.Savings,
                             title = "Вкладов и счетов пока нет",
-                            subtitle = "Добавьте вклады с фиксированным сроком или накопительные счета (ежедневный процент и на минимальный остаток). Приложение рассчитает доход и напомнит о выплатах.",
+                            subtitle = "Добавьте вклады с фиксированным сроком или накопительные счета (ежедневный процент и на минимальный остаток).",
                             buttonLabel = "Добавить вклад или счёт",
                             tag = "empty_add_deposit",
                             onAction = {
@@ -336,8 +414,17 @@ fun CarouselScreen(
                     }
                 } else {
                     items(uiState.deposits, key = { "dep_${it.deposit.id}" }) { calc ->
+                        val isExpanded = calc.deposit.id in expandedDepositIds
                         DepositCarouselItem(
                             calc = calc,
+                            expanded = isExpanded,
+                            onToggleExpand = {
+                                expandedDepositIds = if (isExpanded) {
+                                    expandedDepositIds - calc.deposit.id
+                                } else {
+                                    expandedDepositIds + calc.deposit.id
+                                }
+                            },
                             onEdit = {
                                 editingDeposit = calc.deposit
                                 showDepositSheet = true
@@ -402,6 +489,101 @@ fun CarouselScreen(
 }
 
 @Composable
+private fun CarouselAnalyticsBannerPill(
+    snapshot: CarouselAnalyticsSnapshot,
+    onClick: () -> Unit
+) {
+    val financeColors = LocalFinanceColors.current
+    val accent = if (snapshot.hasDeficit) financeColors.expense else financeColors.income
+    val summaryText = if (snapshot.hasDeficit) {
+        "На ежедн. % не хватает ${MoneyFormatter.formatCompactKopecks(snapshot.deficitAmountKopecks)}"
+    } else {
+        "Прибыль: +${MoneyFormatter.formatCompactKopecks(snapshot.calendarMonthProfitKopecks)}/мес · ср. +${MoneyFormatter.formatCompactKopecks(snapshot.averageMonthlyProfitKopecks)}"
+    }
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = accent.copy(alpha = 0.09f),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.3f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .testTag("carousel_open_analytics_btn")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Analytics,
+                contentDescription = null,
+                tint = accent,
+                modifier = Modifier.size(18.dp)
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Аналитика карусели",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = summaryText,
+                    style = MoneyTextStyles.caption,
+                    color = accent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Icon(
+                imageVector = Icons.AutoMirrored.Outlined.ArrowForward,
+                contentDescription = "Открыть карусельную аналитику",
+                tint = accent,
+                modifier = Modifier.size(16.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun ScheduleColorLegend() {
+    val financeColors = LocalFinanceColors.current
+    LazyRow(
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        contentPadding = PaddingValues(horizontal = 2.dp)
+    ) {
+        item { ScheduleLegendChip("Закрытие", financeColors.income) }
+        item { ScheduleLegendChip("Выплата %", financeColors.interestPayout) }
+        item { ScheduleLegendChip("Промо", financeColors.promoEnd) }
+        item { ScheduleLegendChip("Мин. платёж", financeColors.warning) }
+        item { ScheduleLegendChip("Грейс", financeColors.expense) }
+    }
+}
+
+@Composable
+private fun ScheduleLegendChip(label: String, color: Color) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(8.dp)
+                .clip(CircleShape)
+                .background(color)
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+@Composable
 private fun CreditSummaryCard(
     totalLimitKopecks: Long,
     totalDebtKopecks: Long,
@@ -416,14 +598,14 @@ private fun CreditSummaryCard(
     }
 
     Surface(
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -432,19 +614,19 @@ private fun CreditSummaryCard(
             ) {
                 Column {
                     Text(
-                        text = "Общий долг по карусели",
-                        style = MaterialTheme.typography.labelMedium,
+                        text = "Долг по карусели ($cardCount)",
+                        style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(
                         text = MoneyFormatter.formatKopecks(totalDebtKopecks),
-                        style = MoneyTextStyles.large,
+                        style = MoneyTextStyles.medium,
                         color = if (totalDebtKopecks > 0L) financeColors.expense else financeColors.income
                     )
                 }
                 Column(horizontalAlignment = Alignment.End) {
                     Text(
-                        text = "Доступно из лимита",
+                        text = "Доступно из ${MoneyFormatter.formatCompactKopecks(totalLimitKopecks)}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -459,16 +641,11 @@ private fun CreditSummaryCard(
                 progress = { utilization },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(6.dp)
-                    .clip(RoundedCornerShape(3.dp)),
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(2.dp)),
                 color = if (utilization > 0.7f) financeColors.expense else MaterialTheme.colorScheme.primary,
                 trackColor = MaterialTheme.colorScheme.surfaceVariant,
                 strokeCap = StrokeCap.Round
-            )
-            Text(
-                text = "Карт в карусели: $cardCount • Общий лимит: ${MoneyFormatter.formatKopecks(totalLimitKopecks)}",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
     }
@@ -477,6 +654,9 @@ private fun CreditSummaryCard(
 @Composable
 private fun CreditCardCarouselItem(
     status: CreditCardStatus,
+    coverage: CardCoverageStatus?,
+    expanded: Boolean,
+    onToggleExpand: () -> Unit,
     onEdit: () -> Unit,
     onPayFull: () -> Unit,
     onPayMin: () -> Unit,
@@ -494,8 +674,15 @@ private fun CreditCardCarouselItem(
         GraceUrgency.OVERDUE -> "Просрочка!" to financeColors.expense
     }
 
+    val coverageColor = when (coverage) {
+        CardCoverageStatus.COVERED_BY_DEPOSITS -> financeColors.income
+        CardCoverageStatus.COVERED_WITH_DAILY -> financeColors.interestPayout
+        CardCoverageStatus.NEEDS_TOPUP -> financeColors.expense
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
     Surface(
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(
             width = if (status.urgency == GraceUrgency.URGENT || status.urgency == GraceUrgency.OVERDUE) 1.5.dp else 1.dp,
@@ -510,47 +697,50 @@ private fun CreditCardCarouselItem(
             .testTag("credit_card_item_${card.id}")
     ) {
         Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // Card header
+            // Compact clickable header
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(onClick = onToggleExpand),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.weight(1f)
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(36.dp)
+                            .size(32.dp)
                             .clip(CircleShape)
                             .background(bankColor.copy(alpha = 0.16f)),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = BankPresets.shortCodeForBank(card.bankName),
-                            style = MaterialTheme.typography.labelLarge,
+                            style = MaterialTheme.typography.labelMedium,
                             color = bankColor
                         )
                     }
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = card.cardName,
-                            style = MaterialTheme.typography.titleMedium,
+                            style = MaterialTheme.typography.titleSmall,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = if (status.mode == GraceMode.CALENDAR_MONTH_END) {
-                                "${card.bankName} • ${status.mode.titleRu}"
+                                "${card.bankName} · до конца мес."
                             } else {
-                                "${card.bankName} • ${status.mode.titleRu} (${card.graceDays} дн.)"
+                                "${card.bankName} · ${card.graceDays} дн."
                             },
-                            style = MaterialTheme.typography.bodySmall,
+                            style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -559,40 +749,45 @@ private fun CreditCardCarouselItem(
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Surface(
-                        shape = RoundedCornerShape(8.dp),
+                        shape = RoundedCornerShape(7.dp),
                         color = badgeColor.copy(alpha = 0.14f)
                     ) {
                         Text(
                             text = badgeLabel,
                             style = MaterialTheme.typography.labelSmall,
                             color = badgeColor,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
                         )
                     }
-                    IconButton(onClick = onEdit) {
+                    IconButton(onClick = onToggleExpand) {
                         Icon(
-                            Icons.Outlined.Edit,
-                            contentDescription = "Изменить условия карты",
-                            modifier = Modifier.size(18.dp)
+                            imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                            contentDescription = if (expanded) "Свернуть детали карты" else "Показать детали карты",
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }
             }
 
-            // Debt / Limit bar
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            // Compact debt & progress bar
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Долг: ${MoneyFormatter.formatKopecks(card.currentDebtKopecks)}",
-                        style = MoneyTextStyles.medium,
+                        text = if (card.currentDebtKopecks > 0L) {
+                            "Долг ${MoneyFormatter.formatKopecks(card.currentDebtKopecks)}"
+                        } else {
+                            "Долга нет"
+                        },
+                        style = MoneyTextStyles.small,
                         color = if (card.currentDebtKopecks > 0L) MaterialTheme.colorScheme.onSurface else financeColors.income
                     )
                     Text(
-                        text = "из ${MoneyFormatter.formatKopecks(card.creditLimitKopecks)}",
-                        style = MoneyTextStyles.small,
+                        text = "лимит ${MoneyFormatter.formatCompactKopecks(card.creditLimitKopecks)}",
+                        style = MoneyTextStyles.caption,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
@@ -600,132 +795,183 @@ private fun CreditCardCarouselItem(
                     progress = { status.utilizationFraction },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(5.dp)
-                        .clip(RoundedCornerShape(3.dp)),
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(2.dp)),
                     color = bankColor,
                     trackColor = MaterialTheme.colorScheme.surfaceVariant,
                     strokeCap = StrokeCap.Round
                 )
             }
 
-            // Grace dates info panel when debt > 0
+            // Compact single-line deadline + coverage summary
             if (card.currentDebtKopecks > 0L) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        status.graceEndDate?.let { graceEnd ->
-                            val daysText = status.daysToGraceEnd?.let { d ->
-                                when {
-                                    d < 0 -> "Просрочено на ${MoneyFormatter.formatDaysRu(-d)}"
-                                    d == 0 -> "Сегодня последний день!"
-                                    else -> "Осталось ${MoneyFormatter.formatDaysRu(d)}"
-                                }
-                            } ?: ""
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column {
-                                    Text(
-                                        text = "Конец грейса (без %)",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Text(
-                                        text = "${graceEnd.formatFullRu()} • $daysText",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = if ((status.daysToGraceEnd ?: 99) <= 5) financeColors.expense
-                                        else MaterialTheme.colorScheme.onSurface
-                                    )
-                                }
-                                Text(
-                                    text = MoneyFormatter.formatKopecks(card.currentDebtKopecks),
-                                    style = MoneyTextStyles.small
-                                )
-                            }
-                        }
-
-                        status.nextMinPaymentDate?.let { minDate ->
-                            val dMin = status.daysToMinPayment ?: 0
-                            val minColor = if (dMin <= 0) financeColors.expense else financeColors.warning
-                            val minSubText = when {
-                                dMin < 0 -> "${minDate.formatShortRu()} • Просрочено на ${MoneyFormatter.formatDaysRu(-dMin)}"
-                                dMin == 0 -> "${minDate.formatShortRu()} • Сегодня!"
-                                else -> "${minDate.formatShortRu()} • через ${MoneyFormatter.formatDaysRu(dMin)}"
-                            }
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "Ближайший мин. платёж (${MoneyFormatter.formatRateBps(card.minPaymentPercentBps)})",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Text(
-                                        text = minSubText,
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = minColor
-                                    )
-                                }
-                                Text(
-                                    text = MoneyFormatter.formatKopecks(status.minPaymentAmountKopecks),
-                                    style = MoneyTextStyles.small,
-                                    color = minColor
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Action buttons
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Button(
-                        onClick = onPayFull,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("card_pay_full_${card.id}")
-                    ) {
-                        Text("Внести платёж", maxLines = 1)
-                    }
-                    if (status.nextMinPaymentDate != null) {
-                        OutlinedButton(
-                            onClick = onPayMin,
-                            modifier = Modifier.weight(1f)
+                    val nextInfo = status.graceEndDate?.let { ge ->
+                        val d = status.daysToGraceEnd ?: 0
+                        val whenStr = when {
+                            d < 0 -> "просрочено ${MoneyFormatter.formatDaysRu(-d)}"
+                            d == 0 -> "сегодня!"
+                            else -> "ещё ${MoneyFormatter.formatDaysRu(d)}"
+                        }
+                        "Грейс до ${ge.formatShortRu()} · $whenStr"
+                    } ?: ""
+                    Text(
+                        text = nextInfo,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if ((status.daysToGraceEnd ?: 99) <= 5) financeColors.expense else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (coverage != null && coverage != CardCoverageStatus.NO_DEBT) {
+                        Spacer(Modifier.width(6.dp))
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = coverageColor.copy(alpha = 0.12f)
                         ) {
-                            Text("Мин. платёж", maxLines = 1)
+                            Text(
+                                text = coverage.badgeRu,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = coverageColor,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
                         }
                     }
                 }
-                if (status.nextMinPaymentDate != null) {
-                    TextButton(
-                        onClick = onMarkMinDone,
-                        modifier = Modifier.align(Alignment.End)
+            }
+
+            // Collapsible full details & actions
+            AnimatedVisibility(visible = expanded) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                    if (card.currentDebtKopecks > 0L) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                status.graceEndDate?.let { graceEnd ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column {
+                                            Text(
+                                                text = "Конец грейса (без %)",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            Text(
+                                                text = graceEnd.formatFullRu(),
+                                                style = MaterialTheme.typography.labelMedium
+                                            )
+                                        }
+                                        Text(
+                                            text = MoneyFormatter.formatKopecks(card.currentDebtKopecks),
+                                            style = MoneyTextStyles.small
+                                        )
+                                    }
+                                }
+                                status.nextMinPaymentDate?.let { minDate ->
+                                    val dMin = status.daysToMinPayment ?: 0
+                                    val minColor = if (dMin <= 0) financeColors.expense else financeColors.warning
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "Мин. платёж (${MoneyFormatter.formatRateBps(card.minPaymentPercentBps)})",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            Text(
+                                                text = "${minDate.formatShortRu()} · " + when {
+                                                    dMin < 0 -> "просрочено"
+                                                    dMin == 0 -> "сегодня"
+                                                    else -> "через ${MoneyFormatter.formatDaysRu(dMin)}"
+                                                },
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = minColor
+                                            )
+                                        }
+                                        Text(
+                                            text = MoneyFormatter.formatKopecks(status.minPaymentAmountKopecks),
+                                            style = MoneyTextStyles.small,
+                                            color = minColor
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = onPayFull,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("card_pay_full_${card.id}")
+                            ) {
+                                Text("Внести", maxLines = 1)
+                            }
+                            if (status.nextMinPaymentDate != null) {
+                                OutlinedButton(
+                                    onClick = onPayMin,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Мин. платёж", maxLines = 1)
+                                }
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = "Грейс запустится автоматически при первой трате по карте.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Outlined.CheckCircleOutline, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Уже внёс минимальный платёж")
+                        if (card.currentDebtKopecks > 0L && status.nextMinPaymentDate != null) {
+                            TextButton(
+                                onClick = onMarkMinDone,
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                            ) {
+                                Icon(Icons.Outlined.CheckCircleOutline, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Мин. внесён", style = MaterialTheme.typography.labelMedium)
+                            }
+                        } else {
+                            Spacer(Modifier.width(1.dp))
+                        }
+                        TextButton(
+                            onClick = onEdit,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                        ) {
+                            Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Условия", style = MaterialTheme.typography.labelMedium)
+                        }
                     }
                 }
-            } else {
-                Text(
-                    text = "Задолженность погашена. Грейс запустится автоматически при первой трате по карте.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
             }
         }
     }
@@ -741,34 +987,48 @@ private fun ScheduleEventCard(
         ScheduleEventType.CREDIT_GRACE_END -> financeColors.expense
         ScheduleEventType.CREDIT_MIN_PAYMENT -> financeColors.warning
         ScheduleEventType.DEPOSIT_MATURITY -> financeColors.income
-        ScheduleEventType.SAVINGS_PAYOUT -> financeColors.income
-        ScheduleEventType.SAVINGS_PROMO_END -> financeColors.warning
+        ScheduleEventType.SAVINGS_PAYOUT -> financeColors.interestPayout
+        ScheduleEventType.SAVINGS_PROMO_END -> financeColors.promoEnd
+    }
+    val amountPrefix = when (event.type) {
+        ScheduleEventType.DEPOSIT_MATURITY,
+        ScheduleEventType.SAVINGS_PAYOUT -> "+"
+        ScheduleEventType.CREDIT_GRACE_END,
+        ScheduleEventType.CREDIT_MIN_PAYMENT -> "−"
+        ScheduleEventType.SAVINGS_PROMO_END -> ""
+    }
+    val amountColor = when (event.type) {
+        ScheduleEventType.DEPOSIT_MATURITY -> financeColors.income
+        ScheduleEventType.SAVINGS_PAYOUT -> financeColors.interestPayout
+        ScheduleEventType.CREDIT_GRACE_END -> financeColors.expense
+        else -> MaterialTheme.colorScheme.onSurface
     }
 
     Surface(
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("schedule_event_${event.id}")
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp),
+                .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Left vertical accent indicator
             Box(
                 modifier = Modifier
                     .width(4.dp)
-                    .height(52.dp)
+                    .height(42.dp)
                     .clip(RoundedCornerShape(2.dp))
                     .background(accent)
             )
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(3.dp)
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -787,28 +1047,28 @@ private fun ScheduleEventCard(
                     }
                     Text(
                         text = event.date.formatShortRu(),
-                        style = MaterialTheme.typography.labelLarge,
+                        style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
                         text = when {
-                            event.daysUntil < 0 -> "• просрочено"
-                            event.daysUntil == 0 -> "• сегодня"
-                            else -> "• через ${MoneyFormatter.formatDaysRu(event.daysUntil)}"
+                            event.daysUntil < 0 -> "просрочено"
+                            event.daysUntil == 0 -> "сегодня"
+                            else -> "${MoneyFormatter.formatDaysRu(event.daysUntil)}"
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = if (event.isUrgent) accent else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 Text(
-                    text = "${event.bankName} • ${event.title}",
+                    text = "${event.bankName} · ${event.title}",
                     style = MaterialTheme.typography.titleSmall,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = event.subtitle,
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -816,14 +1076,14 @@ private fun ScheduleEventCard(
             }
             Column(horizontalAlignment = Alignment.End) {
                 Text(
-                    text = MoneyFormatter.formatKopecks(event.amountKopecks),
+                    text = "$amountPrefix${MoneyFormatter.formatKopecks(event.amountKopecks)}",
                     style = MoneyTextStyles.small,
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = amountColor
                 )
                 if (onPayClick != null) {
                     TextButton(
                         onClick = onPayClick,
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
                     ) {
                         Text("Внести", style = MaterialTheme.typography.labelMedium)
                     }
@@ -841,50 +1101,42 @@ private fun DepositSummaryCard(
 ) {
     val financeColors = LocalFinanceColors.current
     Surface(
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Bottom
-            ) {
-                Column {
-                    Text(
-                        text = "Вклады и накопительные счета",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = MoneyFormatter.formatKopecks(totalPrincipalKopecks),
-                        style = MoneyTextStyles.large,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                }
-                Column(horizontalAlignment = Alignment.End) {
-                    Text(
-                        text = "Прогноз процентов",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = "+${MoneyFormatter.formatKopecks(projectedProfitKopecks)}",
-                        style = MoneyTextStyles.medium,
-                        color = financeColors.income
-                    )
-                }
+            Column {
+                Text(
+                    text = "Вклады и счета ($activeCount)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = MoneyFormatter.formatKopecks(totalPrincipalKopecks),
+                    style = MoneyTextStyles.medium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
             }
-            Text(
-                text = "Активных продуктов: $activeCount",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    text = "Ожидаемый доход",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = "+${MoneyFormatter.formatKopecks(projectedProfitKopecks)}",
+                    style = MoneyTextStyles.small,
+                    color = financeColors.income
+                )
+            }
         }
     }
 }
@@ -892,6 +1144,8 @@ private fun DepositSummaryCard(
 @Composable
 private fun DepositCarouselItem(
     calc: DepositCalculation,
+    expanded: Boolean,
+    onToggleExpand: () -> Unit,
     onEdit: () -> Unit,
     onToggleClosed: () -> Unit,
     onTopUp: () -> Unit,
@@ -911,8 +1165,10 @@ private fun DepositCarouselItem(
         if (deposit.notifyOnDay) add("в день")
     }
 
+    val profitColor = if (isSavings) financeColors.interestPayout else financeColors.income
+
     Surface(
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(16.dp),
         color = if (deposit.isClosed) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier
@@ -920,59 +1176,63 @@ private fun DepositCarouselItem(
             .testTag("deposit_item_${deposit.id}")
     ) {
         Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            // Compact clickable header
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(onClick = onToggleExpand),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.weight(1f)
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(36.dp)
+                            .size(32.dp)
                             .clip(CircleShape)
                             .background(bankColor.copy(alpha = 0.16f)),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = BankPresets.shortCodeForBank(deposit.bankName),
-                            style = MaterialTheme.typography.labelLarge,
+                            style = MaterialTheme.typography.labelMedium,
                             color = bankColor
                         )
                     }
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = deposit.title,
-                            style = MaterialTheme.typography.titleMedium,
+                            style = MaterialTheme.typography.titleSmall,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
                             Text(
                                 text = deposit.bankName,
-                                style = MaterialTheme.typography.bodySmall,
+                                style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                             Surface(
-                                shape = RoundedCornerShape(6.dp),
+                                shape = RoundedCornerShape(5.dp),
                                 color = MaterialTheme.colorScheme.secondaryContainer
                             ) {
                                 Text(
                                     text = calc.productType.badgeRu,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
                                 )
                             }
                         }
@@ -980,59 +1240,31 @@ private fun DepositCarouselItem(
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Surface(
-                        shape = RoundedCornerShape(8.dp),
+                        shape = RoundedCornerShape(7.dp),
                         color = if (calc.isPromoActive) {
-                            financeColors.income.copy(alpha = 0.16f)
+                            financeColors.promoEnd.copy(alpha = 0.14f)
                         } else {
                             MaterialTheme.colorScheme.primaryContainer
                         }
                     ) {
                         Text(
                             text = MoneyFormatter.formatRateBps(calc.effectiveRateBps),
-                            style = MoneyTextStyles.small,
-                            color = if (calc.isPromoActive) {
-                                financeColors.income
-                            } else {
-                                MaterialTheme.colorScheme.onPrimaryContainer
-                            },
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            style = MoneyTextStyles.caption,
+                            color = if (calc.isPromoActive) financeColors.promoEnd else MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
                         )
                     }
-                    IconButton(onClick = onEdit) {
+                    IconButton(onClick = onToggleExpand) {
                         Icon(
-                            Icons.Outlined.Edit,
-                            contentDescription = if (isSavings) "Редактировать счёт" else "Редактировать вклад",
-                            modifier = Modifier.size(18.dp)
+                            imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                            contentDescription = if (expanded) "Свернуть детали" else "Показать детали",
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }
             }
 
-            // Promo rate countdown banner for savings accounts
-            if (isSavings && calc.isPromoActive && calc.promoEndDate != null) {
-                val daysLeft = calc.daysToPromoEnd ?: 0
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (daysLeft <= 7) {
-                        financeColors.warning.copy(alpha = 0.14f)
-                    } else {
-                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = buildString {
-                            append("Промо-ставка ${MoneyFormatter.formatRateBps(deposit.promoRateBps ?: calc.effectiveRateBps)} до ${calc.promoEndDate.formatShortRu()}")
-                            append(if (daysLeft == 0) " (последний день)" else " · ещё ${MoneyFormatter.formatDaysRu(daysLeft)}")
-                            append(", далее ${MoneyFormatter.formatRateBps(deposit.annualRateBps)}")
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (daysLeft <= 7) financeColors.warning else MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                    )
-                }
-            }
-
+            // Compact balance + profit + timeline strip
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1041,146 +1273,47 @@ private fun DepositCarouselItem(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = MoneyFormatter.formatKopecks(deposit.principalKopecks),
-                        style = MoneyTextStyles.large
+                        style = MoneyTextStyles.medium
                     )
+                    val dateLine = when {
+                        deposit.isClosed -> "Закрыт"
+                        isSavings && (calc.daysToPayout ?: calc.daysRemaining) <= 0 -> "Выплата сегодня"
+                        isSavings -> "Выплата ${calc.nextPayoutDate?.formatShortRu() ?: ""} · ${MoneyFormatter.formatDaysRu(calc.daysToPayout ?: calc.daysRemaining)}"
+                        calc.daysRemaining <= 0 -> "Срок истёк (${calc.endDate.formatShortRu()})"
+                        else -> "До ${calc.endDate.formatShortRu()} · ${MoneyFormatter.formatDaysRu(calc.daysRemaining)}"
+                    }
                     Text(
-                        text = if (isSavings) {
-                            val dayText = if (deposit.payoutDay >= 31) "в последний день мес." else "${deposit.payoutDay}-го числа"
-                            val capText = if (deposit.capitalizationEnabled) "капитализация" else "выплата"
-                            "Выплата $dayText · $capText"
-                        } else {
-                            calc.payoutMode.titleRu
-                        },
+                        text = dateLine,
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = if (calc.daysRemaining <= 7 && !deposit.isClosed) financeColors.warning else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 Column(horizontalAlignment = Alignment.End) {
                     Text(
                         text = "+${MoneyFormatter.formatKopecks(calc.projectedProfitKopecks)}",
-                        style = MoneyTextStyles.medium,
-                        color = financeColors.income
+                        style = MoneyTextStyles.small,
+                        color = profitColor
                     )
                     Text(
-                        text = if (isSavings) {
-                            "к ${calc.nextPayoutDate?.formatShortRu() ?: calc.endDate.formatShortRu()}"
-                        } else {
-                            "к ${calc.endDate.formatShortRu()}"
-                        },
+                        text = if (isSavings) "за период" else "к закрытию",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
 
-            if (isSavings) {
-                // Savings-specific accrual strip
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(3.dp)
-                    ) {
-                        if (calc.productType == DepositProductType.SAVINGS_DAILY) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    text = "Начислено за период",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Text(
-                                    text = "+${MoneyFormatter.formatKopecks(calc.accruedSoFarKopecks)}",
-                                    style = MoneyTextStyles.small,
-                                    color = financeColors.income
-                                )
-                            }
-                        } else {
-                            val minBal = calc.minBalanceInPeriodKopecks ?: deposit.principalKopecks
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    text = "База % (мин. остаток)",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Text(
-                                    text = MoneyFormatter.formatKopecks(minBal),
-                                    style = MoneyTextStyles.small,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                            val nextPeriodProfit = calc.nextPeriodProjectedProfitKopecks
-                            if (deposit.principalKopecks > minBal && calc.nextPayoutDate != null && nextPeriodProfit != null) {
-                                Text(
-                                    text = "Полный остаток заработает с ${calc.nextPayoutDate.plusDays(1).formatShortRu()} (+${MoneyFormatter.formatKopecks(nextPeriodProfit)}/период)",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            }
-                        }
-                    }
-                }
-            }
+            LinearProgressIndicator(
+                progress = { calc.progressFraction },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(2.dp)),
+                color = if (calc.daysRemaining <= 7 && !deposit.isClosed) financeColors.warning else profitColor,
+                trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                strokeCap = StrokeCap.Round
+            )
 
-            // Timeline progress bar (fixed term for deposit, billing period for savings)
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                LinearProgressIndicator(
-                    progress = { calc.progressFraction },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(6.dp)
-                        .clip(RoundedCornerShape(3.dp)),
-                    color = if (calc.daysRemaining <= 7 && !deposit.isClosed) financeColors.warning
-                    else MaterialTheme.colorScheme.primary,
-                    trackColor = MaterialTheme.colorScheme.surfaceVariant,
-                    strokeCap = StrokeCap.Round
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = if (isSavings) {
-                            "Период: ${(calc.periodStartDate ?: calc.startDate).formatShortRu()}"
-                        } else {
-                            "Старт: ${calc.startDate.formatNumeric()}"
-                        },
-                        style = MoneyTextStyles.caption,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = when {
-                            deposit.isClosed -> "Закрыт"
-                            isSavings && (calc.daysToPayout ?: calc.daysRemaining) <= 0 -> "Выплата сегодня!"
-                            isSavings -> "Выплата через ${MoneyFormatter.formatDaysRu(calc.daysToPayout ?: calc.daysRemaining)}"
-                            calc.daysRemaining <= 0 -> "Срок истёк!"
-                            else -> "Осталось ${MoneyFormatter.formatDaysRu(calc.daysRemaining)}"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (calc.daysRemaining <= 7 && !deposit.isClosed) financeColors.warning
-                        else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = if (isSavings) {
-                            "Выплата: ${(calc.nextPayoutDate ?: calc.endDate).formatShortRu()}"
-                        } else {
-                            "Финиш: ${calc.endDate.formatNumeric()}"
-                        },
-                        style = MoneyTextStyles.caption,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            // Replenish / Withdraw action buttons for active savings accounts
+            // Quick Top-Up / Withdraw row kept 1-tap accessible for active savings accounts
             if (isSavings && !deposit.isClosed) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1188,100 +1321,172 @@ private fun DepositCarouselItem(
                 ) {
                     FilledTonalButton(
                         onClick = onTopUp,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                         modifier = Modifier
                             .weight(1f)
                             .height(48.dp)
                             .testTag("savings_topup_btn_${deposit.id}")
                     ) {
-                        Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("Пополнить")
+                        Text("Пополнить", style = MaterialTheme.typography.labelLarge)
                     }
                     OutlinedButton(
                         onClick = onWithdraw,
                         enabled = deposit.principalKopecks > 0L,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                         modifier = Modifier
                             .weight(1f)
                             .height(48.dp)
                             .testTag("savings_withdraw_btn_${deposit.id}")
                     ) {
-                        Icon(Icons.Outlined.Remove, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Outlined.Remove, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("Снять")
+                        Text("Снять", style = MaterialTheme.typography.labelLarge)
                     }
                 }
             }
 
-            // Collapsible savings movement history
-            if (isSavings && calc.movements.isNotEmpty()) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { showMovements = !showMovements }
-                                .padding(horizontal = 12.dp, vertical = 10.dp)
-                                .testTag("savings_history_toggle_${deposit.id}"),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+            // Collapsible details section
+            AnimatedVisibility(visible = expanded) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+
+                    if (isSavings && calc.isPromoActive && calc.promoEndDate != null) {
+                        val daysLeft = calc.daysToPromoEnd ?: 0
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = financeColors.promoEnd.copy(alpha = 0.12f),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                text = "Операции по счёту (${calc.movements.size})",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Icon(
-                                imageVector = if (showMovements) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                                contentDescription = if (showMovements) "Скрыть операции" else "Показать операции",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp)
+                                text = "Промо ${MoneyFormatter.formatRateBps(deposit.promoRateBps ?: calc.effectiveRateBps)} до ${calc.promoEndDate.formatShortRu()} (ещё ${MoneyFormatter.formatDaysRu(daysLeft.coerceAtLeast(0))}), далее ${MoneyFormatter.formatRateBps(deposit.annualRateBps)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = financeColors.promoEnd,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                             )
                         }
-                        AnimatedVisibility(visible = showMovements) {
-                            Column(modifier = Modifier.padding(start = 12.dp, end = 4.dp, bottom = 8.dp)) {
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                                calc.movements.take(15).forEach { mv ->
-                                    val isPositive = mv.amountDeltaKopecks > 0L
+                    }
+
+                    if (isSavings) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                if (calc.productType == DepositProductType.SAVINGS_DAILY) {
                                     Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(vertical = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.SpaceBetween
                                     ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = mv.note.ifBlank { if (isPositive) "Пополнение" else "Снятие" },
-                                                style = MaterialTheme.typography.bodySmall,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Text(
-                                                text = CalendarDate.fromEpochDay(mv.epochDay).formatShortRu(),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Text(
-                                                text = MoneyFormatter.formatKopecks(mv.amountDeltaKopecks, showSign = true),
-                                                style = MoneyTextStyles.small,
-                                                color = if (isPositive) financeColors.income else financeColors.expense
-                                            )
-                                            IconButton(
-                                                onClick = { onDeleteMovement(mv.id) },
-                                                modifier = Modifier.testTag("savings_movement_delete_${mv.id}")
+                                        Text("Начислено за период", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Text("+${MoneyFormatter.formatKopecks(calc.accruedSoFarKopecks)}", style = MoneyTextStyles.caption, color = financeColors.interestPayout)
+                                    }
+                                } else {
+                                    val minBal = calc.minBalanceInPeriodKopecks ?: deposit.principalKopecks
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text("База % (мин. остаток)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Text(MoneyFormatter.formatKopecks(minBal), style = MoneyTextStyles.caption)
+                                    }
+                                    val nextPeriodProfit = calc.nextPeriodProjectedProfitKopecks
+                                    if (deposit.principalKopecks > minBal && calc.nextPayoutDate != null && nextPeriodProfit != null) {
+                                        Text(
+                                            text = "Полный остаток с ${calc.nextPayoutDate.plusDays(1).formatShortRu()} (+${MoneyFormatter.formatKopecks(nextPeriodProfit)})",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("Старт: ${calc.startDate.formatNumeric()}", style = MoneyTextStyles.caption, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(calc.payoutMode.titleRu, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+
+                    if (isSavings && calc.movements.isNotEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { showMovements = !showMovements }
+                                        .padding(horizontal = 10.dp, vertical = 10.dp)
+                                        .testTag("savings_history_toggle_${deposit.id}"),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Операции по счёту (${calc.movements.size})",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Icon(
+                                        imageVector = if (showMovements) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                        contentDescription = if (showMovements) "Скрыть операции" else "Показать операции",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                AnimatedVisibility(visible = showMovements) {
+                                    Column(modifier = Modifier.padding(start = 10.dp, end = 4.dp, bottom = 6.dp)) {
+                                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                        calc.movements.take(15).forEach { mv ->
+                                            val isPositive = mv.amountDeltaKopecks > 0L
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(vertical = 3.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween
                                             ) {
-                                                Icon(
-                                                    imageVector = Icons.Outlined.DeleteOutline,
-                                                    contentDescription = "Отменить операцию",
-                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = mv.note.ifBlank { if (isPositive) "Пополнение" else "Снятие" },
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    Text(
+                                                        text = CalendarDate.fromEpochDay(mv.epochDay).formatShortRu(),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                                    Text(
+                                                        text = MoneyFormatter.formatKopecks(mv.amountDeltaKopecks, showSign = true),
+                                                        style = MoneyTextStyles.caption,
+                                                        color = if (isPositive) financeColors.income else financeColors.expense
+                                                    )
+                                                    IconButton(
+                                                        onClick = { onDeleteMovement(mv.id) },
+                                                        modifier = Modifier.testTag("savings_movement_delete_${mv.id}")
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Outlined.DeleteOutline,
+                                                            contentDescription = "Отменить операцию",
+                                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            modifier = Modifier.size(16.dp)
+                                                        )
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -1289,46 +1494,49 @@ private fun DepositCarouselItem(
                             }
                         }
                     }
-                }
-            }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.NotificationsActive,
-                        contentDescription = null,
-                        tint = if (reminderBadges.isNotEmpty() && !deposit.isClosed) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Text(
-                        text = if (reminderBadges.isNotEmpty()) {
-                            "Напоминания: ${reminderBadges.joinToString(" · ")}"
-                        } else {
-                            "Без уведомлений"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                TextButton(
-                    onClick = onToggleClosed,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
-                ) {
-                    Text(
-                        when {
-                            deposit.isClosed -> "Возобновить"
-                            isSavings -> "Закрыть счёт"
-                            else -> "Закрыть вклад"
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.NotificationsActive,
+                                contentDescription = null,
+                                tint = if (reminderBadges.isNotEmpty() && !deposit.isClosed) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = if (reminderBadges.isNotEmpty()) reminderBadges.joinToString(" · ") else "Без уведомл.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
-                    )
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            TextButton(
+                                onClick = onEdit,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                            ) {
+                                Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(3.dp))
+                                Text("Изменить", style = MaterialTheme.typography.labelMedium)
+                            }
+                            TextButton(
+                                onClick = onToggleClosed,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                            ) {
+                                Text(
+                                    text = if (deposit.isClosed) "Возобновить" else "Закрыть",
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1345,7 +1553,7 @@ private fun EmptyCarouselState(
     onAction: () -> Unit
 ) {
     Surface(
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier.fillMaxWidth()
@@ -1353,15 +1561,15 @@ private fun EmptyCarouselState(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(24.dp),
+                .padding(20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(38.dp)
+                modifier = Modifier.size(34.dp)
             )
             Text(title, style = MaterialTheme.typography.titleMedium)
             Text(

@@ -98,6 +98,7 @@ fun OverviewScreen(
     var searchQuery by remember { mutableStateOf("") }
     var selectedTypeFilter by remember { mutableStateOf<String?>(null) }
     var selectedAccountFilter by remember { mutableStateOf<Long?>(null) }
+    var accountGroupFilter by remember { mutableStateOf<String?>(null) } // null = all, "OWN", "CREDIT"
     var inspectTransaction by remember { mutableStateOf<TransactionEntity?>(null) }
 
     LaunchedEffect(uiState.activeAccounts) {
@@ -143,12 +144,25 @@ fun OverviewScreen(
         uiState.scheduleEvents.firstOrNull { it.daysUntil <= 14 }
     }
 
+    val rankedAccounts = remember(uiState.usageRanked.allAccountsByUsage, uiState.activeAccounts) {
+        uiState.usageRanked.allAccountsByUsage.ifEmpty { uiState.activeAccounts }
+    }
+    val hasDebitAccounts = remember(rankedAccounts) { rankedAccounts.any { it.type != AccountType.CREDIT } }
+    val hasCreditAccounts = remember(rankedAccounts) { rankedAccounts.any { it.type == AccountType.CREDIT } }
+    val displayedAccounts = remember(rankedAccounts, accountGroupFilter) {
+        when (accountGroupFilter) {
+            "OWN" -> rankedAccounts.filter { it.type != AccountType.CREDIT }
+            "CREDIT" -> rankedAccounts.filter { it.type == AccountType.CREDIT }
+            else -> rankedAccounts
+        }
+    }
+
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 96.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Header row
+        // Compact header row
         item(key = "header") {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -158,23 +172,23 @@ fun OverviewScreen(
                 Column {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         Text(
                             text = "finnace",
-                            style = MaterialTheme.typography.headlineLarge,
+                            style = MaterialTheme.typography.headlineMedium,
                             color = MaterialTheme.colorScheme.onBackground
                         )
                         Icon(
                             imageVector = Icons.Rounded.AutoAwesome,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                     Text(
                         text = uiState.today.formatFullRu(),
-                        style = MaterialTheme.typography.bodySmall,
+                        style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
@@ -229,31 +243,55 @@ fun OverviewScreen(
             }
         }
 
-        // Accounts / Banks horizontal carousel or 1-tap setup strip
+        // Accounts / Banks horizontal carousel with Own vs Credit separation
         item(key = "accounts_section") {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Банки и счета",
-                        style = MaterialTheme.typography.titleMedium
+                        text = "Счета и карты",
+                        style = MaterialTheme.typography.titleSmall
                     )
                     if (selectedAccountFilter != null) {
-                        TextButton(onClick = { selectedAccountFilter = null }) {
+                        TextButton(
+                            onClick = { selectedAccountFilter = null },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                        ) {
                             Text("Показать все")
                         }
                     } else {
                         TextButton(
                             onClick = { onAddAccountClick(null) },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                             modifier = Modifier.testTag("overview_add_account_text_btn")
                         ) {
-                            Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
+                            Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(3.dp))
                             Text("Добавить")
                         }
+                    }
+                }
+
+                if (hasDebitAccounts && hasCreditAccounts) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(
+                            selected = accountGroupFilter == null,
+                            onClick = { accountGroupFilter = null },
+                            label = { Text("Все (${rankedAccounts.size})") }
+                        )
+                        FilterChip(
+                            selected = accountGroupFilter == "OWN",
+                            onClick = { accountGroupFilter = "OWN" },
+                            label = { Text("Свои (${rankedAccounts.count { it.type != AccountType.CREDIT }})") }
+                        )
+                        FilterChip(
+                            selected = accountGroupFilter == "CREDIT",
+                            onClick = { accountGroupFilter = "CREDIT" },
+                            label = { Text("Кредитки (${rankedAccounts.count { it.type == AccountType.CREDIT }})") }
+                        )
                     }
                 }
 
@@ -261,10 +299,10 @@ fun OverviewScreen(
                     EmptyAccountsSetupCard(onPickBank = onAddAccountClick)
                 } else {
                     LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        contentPadding = PaddingValues(end = 8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        contentPadding = PaddingValues(end = 6.dp)
                     ) {
-                        items(uiState.activeAccounts, key = { it.id }) { account ->
+                        items(displayedAccounts, key = { it.id }) { account ->
                             AccountCompactCard(
                                 account = account,
                                 selected = selectedAccountFilter == account.id,
@@ -517,7 +555,7 @@ private fun HeroBalanceCard(
     monthExpenseKopecks: Long
 ) {
     Surface(
-        shape = RoundedCornerShape(28.dp),
+        shape = RoundedCornerShape(22.dp),
         color = HeroCardSurface,
         border = BorderStroke(1.dp, HeroCardBorder),
         shadowElevation = 1.dp,
@@ -541,8 +579,8 @@ private fun HeroBalanceCard(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -552,13 +590,13 @@ private fun HeroBalanceCard(
                     Column {
                         Text(
                             text = "Собственные средства",
-                            style = MaterialTheme.typography.labelLarge,
+                            style = MaterialTheme.typography.labelMedium,
                             color = HeroCardMuted
                         )
-                        Spacer(Modifier.height(4.dp))
+                        Spacer(Modifier.height(2.dp))
                         Text(
                             text = MoneyFormatter.formatKopecks(ownFundsKopecks),
-                            style = MoneyTextStyles.hero,
+                            style = MoneyTextStyles.large,
                             color = HeroCardOnSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -567,12 +605,12 @@ private fun HeroBalanceCard(
                     }
                     if (depositsKopecks > 0L || creditDebtKopecks > 0L) {
                         Surface(
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(12.dp),
                             color = HeroCardChipBg,
                             border = BorderStroke(1.dp, HeroCardBorder)
                         ) {
                             Column(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
                                 horizontalAlignment = Alignment.End
                             ) {
                                 Text(
@@ -674,38 +712,40 @@ private fun UpcomingEventBanner(
     onClick: () -> Unit
 ) {
     val financeColors = LocalFinanceColors.current
-    val tint = if (event.daysUntil <= 3) financeColors.expense else financeColors.warning
-    val bg = if (event.daysUntil <= 3) {
-        MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f)
-    } else {
-        financeColors.warningContainer.copy(alpha = 0.65f)
+    val tint = when (event.type) {
+        com.example.domain.ScheduleEventType.CREDIT_GRACE_END -> financeColors.expense
+        com.example.domain.ScheduleEventType.CREDIT_MIN_PAYMENT -> financeColors.warning
+        com.example.domain.ScheduleEventType.DEPOSIT_MATURITY -> financeColors.income
+        com.example.domain.ScheduleEventType.SAVINGS_PAYOUT -> financeColors.interestPayout
+        com.example.domain.ScheduleEventType.SAVINGS_PROMO_END -> financeColors.promoEnd
     }
+    val bg = tint.copy(alpha = 0.1f)
 
     Surface(
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(14.dp),
         color = bg,
-        border = BorderStroke(1.dp, tint.copy(alpha = 0.4f)),
+        border = BorderStroke(1.dp, tint.copy(alpha = 0.35f)),
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
             .testTag("overview_upcoming_event_banner")
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Icon(
                 imageVector = Icons.Outlined.NotificationsActive,
                 contentDescription = null,
                 tint = tint,
-                modifier = Modifier.size(22.dp)
+                modifier = Modifier.size(18.dp)
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = "${event.type.labelRu}: ${event.title}",
-                    style = MaterialTheme.typography.titleSmall,
+                    style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -716,7 +756,7 @@ private fun UpcomingEventBanner(
                     event.date.formatRelativeRu()
                 }
                 Text(
-                    text = "$whenText • ${MoneyFormatter.formatKopecks(event.amountKopecks)}",
+                    text = "$whenText · ${MoneyFormatter.formatKopecks(event.amountKopecks)}",
                     style = MoneyTextStyles.caption,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -725,7 +765,7 @@ private fun UpcomingEventBanner(
                 imageVector = Icons.AutoMirrored.Outlined.ArrowForward,
                 contentDescription = "Открыть график",
                 tint = tint,
-                modifier = Modifier.size(18.dp)
+                modifier = Modifier.size(16.dp)
             )
         }
     }
@@ -738,8 +778,9 @@ private fun AccountCompactCard(
     onClick: () -> Unit
 ) {
     val bankColor = Color(account.colorHex)
+    val isCredit = account.type == AccountType.CREDIT
     Surface(
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(14.dp),
         color = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
         else MaterialTheme.colorScheme.surface,
         border = BorderStroke(
@@ -747,41 +788,41 @@ private fun AccountCompactCard(
             color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
         ),
         modifier = Modifier
-            .width(164.dp)
-            .clip(RoundedCornerShape(18.dp))
+            .width(146.dp)
+            .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
             .testTag("overview_account_card_${account.id}")
     ) {
         Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Box(
                     modifier = Modifier
-                        .size(28.dp)
+                        .size(24.dp)
                         .clip(CircleShape)
                         .background(bankColor.copy(alpha = 0.16f)),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = BankPresets.shortCodeForBank(account.bankName),
-                        style = MaterialTheme.typography.labelMedium,
+                        style = MaterialTheme.typography.labelSmall,
                         color = bankColor
                     )
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = account.name,
-                        style = MaterialTheme.typography.titleSmall,
+                        style = MaterialTheme.typography.labelLarge,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = account.bankName,
+                        text = if (isCredit) "${account.bankName} · кред." else account.bankName,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -791,13 +832,13 @@ private fun AccountCompactCard(
             }
             Column {
                 Text(
-                    text = if (account.type == AccountType.CREDIT) "Доступно по лимиту" else AccountType.labelRu(account.type),
+                    text = if (isCredit) "Доступно" else AccountType.labelRu(account.type),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(
                     text = MoneyFormatter.formatKopecks(account.balanceKopecks),
-                    style = MoneyTextStyles.medium,
+                    style = MoneyTextStyles.small,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -960,15 +1001,15 @@ private fun TransactionRowItem(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 12.dp)
+            .padding(horizontal = 12.dp, vertical = 9.dp)
             .testTag("tx_row_${tx.id}"),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Box(
             modifier = Modifier
-                .size(40.dp)
-                .clip(RoundedCornerShape(12.dp))
+                .size(34.dp)
+                .clip(RoundedCornerShape(10.dp))
                 .background(iconTint.copy(alpha = 0.14f)),
             contentAlignment = Alignment.Center
         ) {
@@ -977,20 +1018,20 @@ private fun TransactionRowItem(
                 else CategoryIcons.forKey(category?.iconKey ?: "category"),
                 contentDescription = title,
                 tint = iconTint,
-                modifier = Modifier.size(20.dp)
+                modifier = Modifier.size(18.dp)
             )
         }
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
-                style = MaterialTheme.typography.titleSmall,
+                style = MaterialTheme.typography.labelLarge,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
             if (subtitle.isNotBlank()) {
                 Text(
                     text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -1004,7 +1045,7 @@ private fun TransactionRowItem(
         }
         Text(
             text = formatted,
-            style = MoneyTextStyles.medium,
+            style = MoneyTextStyles.small,
             color = amountColor,
             maxLines = 1
         )

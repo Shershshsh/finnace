@@ -24,10 +24,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Backspace
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.CreditCard
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -38,6 +40,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -68,6 +73,11 @@ import com.example.ui.QuickAddPrefill
 import com.example.ui.theme.LocalFinanceColors
 import com.example.ui.theme.MoneyTextStyles
 
+private enum class ExpenseFundingSource {
+    OWN,
+    CREDIT
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun QuickTransactionSheet(
@@ -77,6 +87,7 @@ fun QuickTransactionSheet(
     today: CalendarDate = CalendarDate.today(),
     onDismiss: () -> Unit,
     onRequestCreateAccount: () -> Unit,
+    onRequestCreateCreditCard: () -> Unit = onRequestCreateAccount,
     onSubmit: (
         editingTransactionId: Long?,
         type: String,
@@ -93,6 +104,9 @@ fun QuickTransactionSheet(
     val haptic = LocalHapticFeedback.current
     val isEditing = prefill.editingTransactionId != null
 
+    val debitAccounts = remember(accounts) { accounts.filter { it.type != AccountType.CREDIT } }
+    val creditAccounts = remember(accounts) { accounts.filter { it.type == AccountType.CREDIT } }
+
     // If user clicked "Pay credit card" via transfer but only has 1 account (that credit card),
     // smoothly fall back to INCOME on that credit card so they can still log the repayment.
     val onlyTargetAccountExists = prefill.type == TransactionType.TRANSFER &&
@@ -104,6 +118,26 @@ fun QuickTransactionSheet(
             if (onlyTargetAccountExists) TransactionType.INCOME else prefill.type
         )
     }
+
+    var expenseSource by remember(prefill, accounts) {
+        val prefilledAccount = prefill.sourceAccountId?.let { id -> accounts.firstOrNull { it.id == id } }
+        val initial = when {
+            prefilledAccount?.type == AccountType.CREDIT -> ExpenseFundingSource.CREDIT
+            prefilledAccount != null -> ExpenseFundingSource.OWN
+            debitAccounts.isEmpty() && creditAccounts.isNotEmpty() -> ExpenseFundingSource.CREDIT
+            else -> ExpenseFundingSource.OWN
+        }
+        mutableStateOf(initial)
+    }
+
+    val displayedSourceAccounts = remember(txType, expenseSource, accounts, debitAccounts, creditAccounts) {
+        if (txType == TransactionType.EXPENSE) {
+            if (expenseSource == ExpenseFundingSource.CREDIT) creditAccounts else debitAccounts
+        } else {
+            accounts
+        }
+    }
+
     var expression by remember(prefill) {
         mutableStateOf(
             prefill.amountKopecks?.takeIf { it > 0L }?.let {
@@ -117,12 +151,11 @@ fun QuickTransactionSheet(
                 onlyTargetAccountExists -> prefill.targetAccountId
                 prefill.sourceAccountId != null -> prefill.sourceAccountId
                 prefill.type == TransactionType.TRANSFER && prefill.targetAccountId != null -> {
-                    accounts.firstOrNull { it.id != prefill.targetAccountId && it.type != AccountType.CREDIT }?.id
+                    debitAccounts.firstOrNull { it.id != prefill.targetAccountId }?.id
                         ?: accounts.firstOrNull { it.id != prefill.targetAccountId }?.id
                 }
                 else -> {
-                    accounts.firstOrNull { it.type != AccountType.CREDIT }?.id
-                        ?: accounts.firstOrNull()?.id
+                    displayedSourceAccounts.firstOrNull()?.id ?: accounts.firstOrNull()?.id
                 }
             }
         )
@@ -152,10 +185,11 @@ fun QuickTransactionSheet(
     var showDatePicker by remember { mutableStateOf(false) }
     var note by remember(prefill) { mutableStateOf(prefill.note) }
 
-    LaunchedEffect(accounts, txType) {
-        if (selectedAccountId == null || accounts.none { it.id == selectedAccountId }) {
-            selectedAccountId = accounts.firstOrNull { it.type != AccountType.CREDIT }?.id
-                ?: accounts.firstOrNull()?.id
+    LaunchedEffect(displayedSourceAccounts, txType, accounts) {
+        if (displayedSourceAccounts.isEmpty()) {
+            selectedAccountId = null
+        } else if (selectedAccountId == null || displayedSourceAccounts.none { it.id == selectedAccountId }) {
+            selectedAccountId = displayedSourceAccounts.firstOrNull()?.id
         }
         if (txType == TransactionType.TRANSFER) {
             if (selectedTargetAccountId == null ||
@@ -204,14 +238,14 @@ fun QuickTransactionSheet(
                 .fillMaxWidth()
                 .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 14.dp)
+                .padding(horizontal = 14.dp, vertical = 10.dp)
         ) {
             if (isEditing) {
                 Text(
                     text = "Редактирование операции",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(bottom = 6.dp)
+                    modifier = Modifier.padding(bottom = 4.dp)
                 )
             }
 
@@ -268,7 +302,7 @@ fun QuickTransactionSheet(
             }
 
             if (onlyTargetAccountExists && txType == TransactionType.INCOME) {
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(4.dp))
                 Text(
                     text = "Прямое пополнение кредитки (добавьте дебетовый счёт, чтобы переводить с него)",
                     style = MaterialTheme.typography.bodySmall,
@@ -276,11 +310,11 @@ fun QuickTransactionSheet(
                 )
             }
 
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(8.dp))
 
-            // Amount display card
+            // Compact Amount display card
             Surface(
-                shape = RoundedCornerShape(18.dp),
+                shape = RoundedCornerShape(16.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                 border = BorderStroke(
                     width = 1.dp,
@@ -291,14 +325,14 @@ fun QuickTransactionSheet(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 18.dp, vertical = 14.dp),
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
                     horizontalAlignment = Alignment.End
                 ) {
                     val hasOperator = expression.drop(1).any { it == '+' || it == '-' }
                     if (hasOperator) {
                         Text(
                             text = expression,
-                            style = MoneyTextStyles.small,
+                            style = MoneyTextStyles.caption,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -314,7 +348,7 @@ fun QuickTransactionSheet(
                     }
                     Text(
                         text = displayAmount,
-                        style = MoneyTextStyles.hero,
+                        style = MoneyTextStyles.large,
                         color = when {
                             expression.isEmpty() -> MaterialTheme.colorScheme.onSurfaceVariant
                             isNonPositiveError -> MaterialTheme.colorScheme.error
@@ -334,48 +368,90 @@ fun QuickTransactionSheet(
                 }
             }
 
-            Spacer(Modifier.height(12.dp))
-
-            // Bank / Account Selector
-            if (accounts.isEmpty()) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+            // 1-tap Expense Funding Source Switch ("Со своих" vs "С кредитки")
+            if (txType == TransactionType.EXPENSE && accounts.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    SegmentedButton(
+                        selected = expenseSource == ExpenseFundingSource.OWN,
+                        onClick = {
+                            expenseSource = ExpenseFundingSource.OWN
+                            selectedAccountId = debitAccounts.firstOrNull()?.id
+                            AppTelemetry.logEvent("tx_expense_source_switched", mapOf("source" to "OWN"))
+                        },
+                        shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                        icon = {
+                            Icon(
+                                imageVector = Icons.Outlined.AccountBalanceWallet,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        modifier = Modifier.testTag("quick_add_source_own")
                     ) {
-                        Text(
-                            text = "Сначала добавьте хотя бы один банк или счёт",
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        OutlinedButton(
-                            onClick = onRequestCreateAccount,
-                            modifier = Modifier.testTag("quick_add_create_account_btn")
-                        ) {
-                            Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Счёт")
-                        }
+                        Text("Со своих", maxLines = 1)
+                    }
+                    SegmentedButton(
+                        selected = expenseSource == ExpenseFundingSource.CREDIT,
+                        onClick = {
+                            expenseSource = ExpenseFundingSource.CREDIT
+                            selectedAccountId = creditAccounts.firstOrNull()?.id
+                            AppTelemetry.logEvent("tx_expense_source_switched", mapOf("source" to "CREDIT"))
+                        },
+                        shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                        icon = {
+                            Icon(
+                                imageVector = Icons.Outlined.CreditCard,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        modifier = Modifier.testTag("quick_add_source_credit")
+                    ) {
+                        Text("С кредитки", maxLines = 1)
                     }
                 }
+            }
+
+            Spacer(Modifier.height(8.dp))
+
+            // Bank / Account Selector (pre-sorted by usage frequency)
+            if (accounts.isEmpty()) {
+                EmptySourcePromptCard(
+                    message = "Сначала добавьте хотя бы один банк или счёт",
+                    buttonLabel = "Счёт",
+                    tag = "quick_add_create_account_btn",
+                    onClick = onRequestCreateAccount
+                )
+            } else if (displayedSourceAccounts.isEmpty()) {
+                val isCreditEmpty = txType == TransactionType.EXPENSE && expenseSource == ExpenseFundingSource.CREDIT
+                EmptySourcePromptCard(
+                    message = if (isCreditEmpty) {
+                        "Кредитных карт пока нет — добавьте первую для покупок в грейс"
+                    } else {
+                        "Дебетовых счетов пока нет — добавьте свой счёт или переключитесь на кредитку"
+                    },
+                    buttonLabel = if (isCreditEmpty) "Кредитка" else "Счёт",
+                    tag = if (isCreditEmpty) "quick_add_create_credit_btn" else "quick_add_create_account_btn",
+                    onClick = if (isCreditEmpty) onRequestCreateCreditCard else onRequestCreateAccount
+                )
             } else {
                 Text(
-                    text = if (txType == TransactionType.TRANSFER) "Откуда (банк / счёт)" else "Банк / счёт",
-                    style = MaterialTheme.typography.labelMedium,
+                    text = when {
+                        txType == TransactionType.TRANSFER -> "Откуда (частые сверху)"
+                        txType == TransactionType.EXPENSE && expenseSource == ExpenseFundingSource.CREDIT -> "Кредитная карта (частые сверху)"
+                        txType == TransactionType.EXPENSE -> "Свой счёт (частые сверху)"
+                        else -> "Куда зачислить (частые сверху)"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(4.dp))
                 LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    contentPadding = PaddingValues(end = 8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    contentPadding = PaddingValues(end = 6.dp)
                 ) {
-                    items(accounts, key = { it.id }) { account ->
+                    items(displayedSourceAccounts, key = { it.id }) { account ->
                         AccountSelectorChip(
                             account = account,
                             selected = account.id == selectedAccountId,
@@ -390,13 +466,13 @@ fun QuickTransactionSheet(
                 }
 
                 if (txType == TransactionType.TRANSFER) {
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(8.dp))
                     Text(
                         text = "Куда (счёт или погашение кредитки)",
-                        style = MaterialTheme.typography.labelMedium,
+                        style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Spacer(Modifier.height(6.dp))
+                    Spacer(Modifier.height(4.dp))
                     val targetCandidates = accounts.filter { it.id != selectedAccountId }
                     if (targetCandidates.isEmpty()) {
                         Row(
@@ -416,8 +492,8 @@ fun QuickTransactionSheet(
                         }
                     } else {
                         LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            contentPadding = PaddingValues(end = 8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            contentPadding = PaddingValues(end = 6.dp)
                         ) {
                             items(targetCandidates, key = { it.id }) { target ->
                                 AccountSelectorChip(
@@ -431,24 +507,24 @@ fun QuickTransactionSheet(
                 }
             }
 
-            // Categories Row (for Expense & Income)
+            // Categories Row (pre-sorted by usage frequency)
             if (txType != TransactionType.TRANSFER) {
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(8.dp))
                 Text(
-                    text = if (txType == TransactionType.EXPENSE) "На что (категория)" else "Источник дохода",
-                    style = MaterialTheme.typography.labelMedium,
+                    text = if (txType == TransactionType.EXPENSE) "Категория (частые сверху)" else "Источник дохода",
+                    style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(4.dp))
                 LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    contentPadding = PaddingValues(end = 8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    contentPadding = PaddingValues(end = 6.dp)
                 ) {
                     items(filteredCategories, key = { it.id }) { cat ->
                         val isSelected = cat.id == selectedCategoryId
                         val catColor = Color(cat.colorHex)
                         Surface(
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(12.dp),
                             color = if (isSelected) catColor.copy(alpha = 0.16f)
                             else MaterialTheme.colorScheme.surfaceContainerLow,
                             border = BorderStroke(
@@ -456,24 +532,24 @@ fun QuickTransactionSheet(
                                 color = if (isSelected) catColor else MaterialTheme.colorScheme.outlineVariant
                             ),
                             modifier = Modifier
-                                .clip(RoundedCornerShape(14.dp))
+                                .clip(RoundedCornerShape(12.dp))
                                 .clickable { selectedCategoryId = cat.id }
                                 .testTag("category_chip_${cat.id}")
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
                                 Icon(
                                     imageVector = CategoryIcons.forKey(cat.iconKey),
                                     contentDescription = cat.name,
                                     tint = catColor,
-                                    modifier = Modifier.size(18.dp)
+                                    modifier = Modifier.size(16.dp)
                                 )
                                 Text(
                                     text = cat.name,
-                                    style = MaterialTheme.typography.labelLarge,
+                                    style = MaterialTheme.typography.labelMedium,
                                     color = if (isSelected) MaterialTheme.colorScheme.onSurface
                                     else MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -483,7 +559,7 @@ fun QuickTransactionSheet(
                 }
             }
 
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(6.dp))
 
             // Date selector chips: Today / Yesterday / Custom Calendar Date
             val yesterday = remember(today) { today.plusDays(-1) }
@@ -491,7 +567,7 @@ fun QuickTransactionSheet(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 FilterChip(
                     selected = selectedDate == today,
@@ -504,7 +580,7 @@ fun QuickTransactionSheet(
                         Icon(
                             Icons.Outlined.CalendarToday,
                             contentDescription = null,
-                            modifier = Modifier.size(15.dp)
+                            modifier = Modifier.size(14.dp)
                         )
                     },
                     modifier = Modifier.testTag("tx_date_today")
@@ -536,14 +612,14 @@ fun QuickTransactionSheet(
                         Icon(
                             Icons.Outlined.CalendarMonth,
                             contentDescription = "Выбрать дату в календаре",
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(15.dp)
                         )
                     },
                     modifier = Modifier.testTag("tx_date_custom_picker")
                 )
             }
 
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(6.dp))
 
             OutlinedTextField(
                 value = note,
@@ -556,9 +632,9 @@ fun QuickTransactionSheet(
                     .testTag("quick_add_note_input")
             )
 
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(8.dp))
 
-            // Fast precision keypad (supports +, -, decimal comma)
+            // Compact precision keypad (supports +, -, decimal comma; 48.dp touch targets)
             NumericCalculatorPad(
                 onKeyPress = { key ->
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -615,6 +691,42 @@ fun QuickTransactionSheet(
 }
 
 @Composable
+private fun EmptySourcePromptCard(
+    message: String,
+    buttonLabel: String,
+    tag: String,
+    onClick: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(Modifier.width(8.dp))
+            OutlinedButton(
+                onClick = onClick,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                modifier = Modifier.testTag(tag)
+            ) {
+                Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(buttonLabel)
+            }
+        }
+    }
+}
+
+@Composable
 private fun TxTypePill(
     label: String,
     selected: Boolean,
@@ -623,19 +735,19 @@ private fun TxTypePill(
     onClick: () -> Unit
 ) {
     Surface(
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(10.dp),
         color = if (selected) accent.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(
             width = if (selected) 1.5.dp else 1.dp,
             color = if (selected) accent else MaterialTheme.colorScheme.outlineVariant
         ),
         modifier = Modifier
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
             .testTag(tag)
     ) {
         Box(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
             contentAlignment = Alignment.Center
         ) {
             Text(
@@ -655,7 +767,7 @@ private fun AccountSelectorChip(
 ) {
     val bankColor = Color(account.colorHex)
     Surface(
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(12.dp),
         color = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
         else MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(
@@ -663,18 +775,18 @@ private fun AccountSelectorChip(
             color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
         ),
         modifier = Modifier
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
             .testTag("account_chip_${account.id}")
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(7.dp)
         ) {
             Box(
                 modifier = Modifier
-                    .size(10.dp)
+                    .size(9.dp)
                     .clip(CircleShape)
                     .background(bankColor)
             )
@@ -685,8 +797,9 @@ private fun AccountSelectorChip(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                val balancePrefix = if (account.type == AccountType.CREDIT) "лимит " else ""
                 Text(
-                    text = "${account.bankName} • ${MoneyFormatter.formatKopecks(account.balanceKopecks)}",
+                    text = "${account.bankName} · $balancePrefix${MoneyFormatter.formatCompactKopecks(account.balanceKopecks)}",
                     style = MoneyTextStyles.caption,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1
@@ -711,22 +824,22 @@ private fun NumericCalculatorPad(
         listOf(",", "0", "00", "✓")
     )
 
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         rows.forEach { rowKeys ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 rowKeys.forEach { key ->
                     when (key) {
                         "⌫" -> {
                             Surface(
-                                shape = RoundedCornerShape(14.dp),
+                                shape = RoundedCornerShape(12.dp),
                                 color = MaterialTheme.colorScheme.surfaceVariant,
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(52.dp)
-                                    .clip(RoundedCornerShape(14.dp))
+                                    .height(48.dp)
+                                    .clip(RoundedCornerShape(12.dp))
                                     .clickable(onClick = onBackspace)
                                     .testTag("keypad_backspace")
                             ) {
@@ -743,7 +856,7 @@ private fun NumericCalculatorPad(
                             Button(
                                 onClick = onConfirm,
                                 enabled = canConfirm,
-                                shape = RoundedCornerShape(14.dp),
+                                shape = RoundedCornerShape(12.dp),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = confirmColor,
                                     contentColor = Color.White
@@ -751,7 +864,7 @@ private fun NumericCalculatorPad(
                                 contentPadding = PaddingValues(0.dp),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(52.dp)
+                                    .height(48.dp)
                                     .testTag("quick_add_submit_btn")
                             ) {
                                 Icon(
@@ -763,21 +876,21 @@ private fun NumericCalculatorPad(
                         else -> {
                             val isOperator = key == "+" || key == "-"
                             Surface(
-                                shape = RoundedCornerShape(14.dp),
+                                shape = RoundedCornerShape(12.dp),
                                 color = if (isOperator) MaterialTheme.colorScheme.secondaryContainer
                                 else MaterialTheme.colorScheme.surfaceContainerLow,
                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(52.dp)
-                                    .clip(RoundedCornerShape(14.dp))
+                                    .height(48.dp)
+                                    .clip(RoundedCornerShape(12.dp))
                                     .clickable { onKeyPress(key) }
                                     .testTag("keypad_$key")
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     Text(
                                         text = key,
-                                        style = MoneyTextStyles.large.copy(fontWeight = FontWeight.SemiBold),
+                                        style = MoneyTextStyles.medium.copy(fontWeight = FontWeight.SemiBold),
                                         color = if (isOperator) MaterialTheme.colorScheme.onSecondaryContainer
                                         else MaterialTheme.colorScheme.onSurface
                                     )
@@ -813,7 +926,6 @@ internal fun applyKeypadKey(current: String, key: String): String {
         }
         else -> {
             val activeSegment = current.substringAfterLast('+').substringAfterLast('-')
-            // Limit fractional digits to 2 kopeck places
             if (activeSegment.contains(',')) {
                 val frac = activeSegment.substringAfter(',')
                 if (frac.length >= 2) return current

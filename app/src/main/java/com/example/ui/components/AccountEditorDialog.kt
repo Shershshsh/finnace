@@ -47,6 +47,7 @@ import com.example.domain.MoneyFormatter
 fun AccountEditorDialog(
     existingAccount: AccountEntity? = null,
     preselectedBank: String? = null,
+    onSwitchToCreditCard: (() -> Unit)? = null,
     onDismiss: () -> Unit,
     onSave: (
         name: String,
@@ -92,12 +93,33 @@ fun AccountEditorDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(
-                text = if (existingAccount == null) "Новый счёт / банк" else "Редактировать счёт",
+                text = if (existingAccount == null) "Новый счёт" else "Редактировать счёт",
                 style = MaterialTheme.typography.headlineSmall
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (existingAccount == null && onSwitchToCreditCard != null) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        FilterChip(
+                            selected = true,
+                            onClick = {},
+                            label = { Text("Дебетовый / свои") },
+                            modifier = Modifier.weight(1f)
+                        )
+                        FilterChip(
+                            selected = false,
+                            onClick = onSwitchToCreditCard,
+                            label = { Text("Кредитная карта") },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("account_dialog_switch_credit")
+                        )
+                    }
+                }
                 Text(
                     text = "Выберите банк",
                     style = MaterialTheme.typography.labelMedium,

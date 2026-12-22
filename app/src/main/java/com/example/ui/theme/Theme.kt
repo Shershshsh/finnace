@@ -82,26 +82,32 @@ data class FinanceSemanticColors(
     val warningContainer: Color,
     val onWarningContainer: Color,
     val transfer: Color,
+    val interestPayout: Color,
+    val promoEnd: Color,
     val cardBorder: Color
 )
 
 private val LightFinanceColors = FinanceSemanticColors(
-    income = Color(0xFF137A5C),
+    income = Color(0xFF0E8F6B),
     expense = LightError,
     warning = LightTertiary,
     warningContainer = LightTertiaryContainer,
     onWarningContainer = LightOnTertiaryContainer,
     transfer = Color(0xFF7348C6),
+    interestPayout = Color(0xFF2563EB),
+    promoEnd = Color(0xFF7C3AED),
     cardBorder = LightOutlineVariant
 )
 
 private val DarkFinanceColors = FinanceSemanticColors(
-    income = Color(0xFF7BE7C4),
+    income = Color(0xFF34D399),
     expense = DarkError,
     warning = DarkTertiary,
     warningContainer = DarkTertiaryContainer,
     onWarningContainer = DarkOnTertiaryContainer,
     transfer = DarkSecondary,
+    interestPayout = Color(0xFF60A5FA),
+    promoEnd = Color(0xFFA78BFA),
     cardBorder = DarkOutlineVariant
 )
 

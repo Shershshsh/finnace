@@ -22,6 +22,8 @@ import com.example.data.local.TransactionEntity
 import com.example.data.local.TransactionType
 import com.example.data.repository.FinanceRepository
 import com.example.domain.CalendarDate
+import com.example.domain.CarouselAnalyticsCalculator
+import com.example.domain.CarouselAnalyticsSnapshot
 import com.example.domain.CreditCardStatus
 import com.example.domain.DepositCalculation
 import com.example.domain.DepositCalculator
@@ -30,6 +32,8 @@ import com.example.domain.GraceMode
 import com.example.domain.GracePeriodCalculator
 import com.example.domain.GraceUrgency
 import com.example.domain.PaymentScheduleEvent
+import com.example.domain.UsageRankedCollections
+import com.example.domain.UsageRanker
 import com.example.telemetry.AppTelemetry
 import com.example.updater.ApkCompatibilityResult
 import com.example.updater.AppUpdateState
@@ -137,6 +141,8 @@ data class BalanceUiState(
     val analyticsOffset: Int = 0,
     val maxAnalyticsOffset: Int = 0,
     val analytics: AnalyticsSnapshot? = null,
+    val carouselAnalytics: CarouselAnalyticsSnapshot? = null,
+    val usageRanked: UsageRankedCollections = UsageRankedCollections(),
     val effectiveGithubRepo: String = ""
 )
 
@@ -299,6 +305,18 @@ class BalanceViewModel(
             accounts = core.allAccounts,
             today = today
         )
+        val carouselAnalytics = CarouselAnalyticsCalculator.calculate(
+            cards = core.cards,
+            deposits = sec.deposits,
+            movementsByDepositId = movementsByDepositId,
+            today = today
+        )
+        val usageRanked = UsageRanker.rank(
+            activeAccounts = core.activeAccounts,
+            categories = core.categories,
+            transactions = core.transactions,
+            today = today
+        )
 
         val overdueCards = cardStatuses.count { it.urgency == GraceUrgency.OVERDUE }
         AppTelemetry.updateEnvironment(
@@ -356,6 +374,8 @@ class BalanceViewModel(
             analyticsOffset = effectiveOffset,
             maxAnalyticsOffset = maxOffset,
             analytics = analytics,
+            carouselAnalytics = carouselAnalytics,
+            usageRanked = usageRanked,
             effectiveGithubRepo = resolveGithubRepo(sec.prefs)
         )
     }.stateIn(

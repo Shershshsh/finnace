@@ -29,16 +29,29 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
+      - name: Set up JDK 21
+        uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version: '21'
 
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
+      - name: Setup Gradle 9.3.1
+        uses: gradle/actions/setup-gradle@v5
+        with:
+          gradle-version: '9.3.1'
+
+      - name: Accept Android SDK licenses
+        shell: bash
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [[ -x "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" ]]; then
+            yes | "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          fi
+          if [[ -f gradlew ]]; then
+            chmod +x gradlew
+          fi
 
       - name: Resolve versionName and monotonic versionCode
         id: version
@@ -59,11 +72,11 @@ jobs:
           if [[ "${{ github.event_name }}" == "workflow_dispatch" && -n "${{ inputs.version_code }}" ]]; then
             VER_CODE="${{ inputs.version_code }}"
           else
-            IFS='.' read -r MAJOR MINOR PATCH <<< "${CLEAN_VER%%-*}"
-            MAJOR=${MAJOR:-1}
-            MINOR=${MINOR:-0}
-            PATCH=${PATCH:-0}
-            VER_CODE=$((MAJOR * 10000 + MINOR * 100 + PATCH))
+            IFS='.' read -r RAW_MAJOR RAW_MINOR RAW_PATCH <<< "${CLEAN_VER%%-*}"
+            MAJOR="${RAW_MAJOR//[^0-9]/}"; MAJOR="${MAJOR:-1}"
+            MINOR="${RAW_MINOR//[^0-9]/}"; MINOR="${MINOR:-0}"
+            PATCH="${RAW_PATCH//[^0-9]/}"; PATCH="${PATCH:-0}"
+            VER_CODE=$((10#${MAJOR} * 10000 + 10#${MINOR} * 100 + 10#${PATCH}))
           fi
 
           echo "version_name=${CLEAN_VER}" >> "$GITHUB_OUTPUT"
@@ -92,11 +105,16 @@ jobs:
         run: |
           # Always restore debug.keystore from debug.keystore.base64 so debug builds & tests match AI Studio signature
           if [[ -f debug.keystore.base64 ]]; then
-            base64 --decode debug.keystore.base64 > debug.keystore
+            tr -d '\r\n ' < debug.keystore.base64 | base64 --decode > debug.keystore
+          elif [[ ! -f debug.keystore ]]; then
+            keytool -genkeypair -v -keystore debug.keystore \
+              -storepass android -alias androiddebugkey -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
           fi
 
           if [[ -n "${RELEASE_KEYSTORE_BASE64}" && -n "${STORE_PASSWORD}" && -n "${KEY_PASSWORD}" ]]; then
-            echo "${RELEASE_KEYSTORE_BASE64}" | base64 --decode > my-upload-key.jks
+            printf '%s' "${RELEASE_KEYSTORE_BASE64}" | tr -d '\r\n ' | base64 --decode > my-upload-key.jks
             echo "build_variant=release" >> "$GITHUB_OUTPUT"
             echo "Using production release keystore from GitHub Secrets"
           else
@@ -105,7 +123,8 @@ jobs:
           fi
 
       - name: Run full unit, Room migration, telemetry & Compose UI test suite
-        run: ./gradlew :app:testDebugUnitTest --stacktrace
+        shell: bash
+        run: gradle :app:testDebugUnitTest --stacktrace
 
       - name: Build signed APK
         id: apk
@@ -119,14 +138,14 @@ jobs:
           VER_CODE="${{ steps.version.outputs.version_code }}"
 
           if [[ "${{ steps.signing.outputs.build_variant }}" == "release" ]]; then
-            ./gradlew :app:assembleRelease \
+            gradle :app:assembleRelease \
               -PfinnaceVersionName="${VER_NAME}" \
               -PfinnaceVersionCode="${VER_CODE}" \
               --stacktrace
             SRC_APK="app/build/outputs/apk/release/app-release.apk"
             OUT_APK="finnace-v${VER_NAME}-release.apk"
           else
-            ./gradlew :app:assembleDebug \
+            gradle :app:assembleDebug \
               -PfinnaceVersionName="${VER_NAME}" \
               -PfinnaceVersionCode="${VER_CODE}" \
               --stacktrace
@@ -139,7 +158,7 @@ jobs:
           ls -lh "${OUT_APK}"
 
       - name: Upload APK build artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: finnace-apk-${{ steps.version.outputs.tag_name }}
           path: ${{ steps.apk.outputs.apk_path }}
@@ -147,16 +166,31 @@ jobs:
 
       - name: Publish GitHub Release with APK
         if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release == true)
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ steps.version.outputs.tag_name }}
-          name: finnace ${{ steps.version.outputs.tag_name }}
-          generate_release_notes: true
-          files: |
-            ${{ steps.apk.outputs.apk_path }}
-          body: |
-            ### Установка поверх текущей версии (бесшовное обновление)
-            Скачайте прикреплённый файл `${{ steps.apk.outputs.apk_path }}` на телефон и откройте его — Android обновит **finnace** поверх текущей установки с полным сохранением счетов, операций, кредитных карт, вкладов и напоминаний.
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ steps.version.outputs.tag_name }}
+          VER_NAME: ${{ steps.version.outputs.version_name }}
+          VER_CODE: ${{ steps.version.outputs.version_code }}
+          BUILD_VARIANT: ${{ steps.signing.outputs.build_variant }}
+          APK_PATH: ${{ steps.apk.outputs.apk_path }}
+        run: |
+          NOTES=$(cat <<EOF
+          ### Установка поверх текущей версии (бесшовное обновление)
+          Скачайте прикреплённый файл \`${APK_PATH}\` на телефон и откройте его — Android обновит **finnace** поверх текущей установки с полным сохранением счетов, операций, кредитных карт, вкладов и напоминаний.
 
-            - **Версия**: `${{ steps.version.outputs.version_name }}` (build `${{ steps.version.outputs.version_code }}`)
-            - **Тип подписи**: `${{ steps.signing.outputs.build_variant }}`
+          - **Версия**: \`${VER_NAME}\` (build \`${VER_CODE}\`)
+          - **Тип подписи**: \`${BUILD_VARIANT}\`
+          EOF
+          )
+
+          if gh release view "${TAG_NAME}" >/dev/null 2>&1; then
+            gh release upload "${TAG_NAME}" "${APK_PATH}" --clobber
+            gh release edit "${TAG_NAME}" --notes "${NOTES}"
+          else
+            gh release create "${TAG_NAME}" "${APK_PATH}" \
+              --target "${GITHUB_SHA}" \
+              --title "finnace ${TAG_NAME}" \
+              --notes "${NOTES}" \
+              --generate-notes
+          fi

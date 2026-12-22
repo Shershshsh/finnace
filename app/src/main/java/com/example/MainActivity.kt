@@ -75,12 +75,15 @@ import com.example.telemetry.AppTelemetry
 import com.example.ui.BalanceViewModel
 import com.example.ui.QuickAddPrefill
 import com.example.ui.components.AccountEditorDialog
+import com.example.ui.components.InAppUpdateDialog
 import com.example.ui.components.QuickTransactionSheet
 import com.example.ui.screens.AccountsSettingsScreen
 import com.example.ui.screens.AnalyticsScreen
 import com.example.ui.screens.CarouselScreen
 import com.example.ui.screens.OverviewScreen
 import com.example.ui.theme.BalanceTheme
+import com.example.updater.InAppApkUpdater
+import com.example.updater.InstallStatusEvent
 import kotlinx.coroutines.launch
 
 private enum class MainTab(
@@ -134,6 +137,7 @@ private fun BalanceAppShell(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
+    val showUpdatePromptDialog by viewModel.showUpdatePromptDialog.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -176,7 +180,20 @@ private fun BalanceAppShell(
 
     LaunchedEffect(Unit) {
         AppTelemetry.updateEnvironment(mapOf("active_tab" to currentTab.route))
+        InAppApkUpdater.cleanupCachedUpdates(context)
         viewModel.checkForUpdates(silent = true)
+        launch {
+            InAppApkUpdater.installEvents.collect { event ->
+                if (event is InstallStatusEvent.PendingUserAction) {
+                    runCatching {
+                        context.startActivity(event.confirmIntent)
+                    }.onFailure { err ->
+                        AppTelemetry.logError("inapp_update_confirm", "Failed to launch PackageInstaller confirmation", err)
+                        snackbarHostState.showSnackbar("Не удалось открыть системное окно обновления")
+                    }
+                }
+            }
+        }
         viewModel.messages.collect { msg ->
             snackbarHostState.currentSnackbarData?.dismiss()
             val result = snackbarHostState.showSnackbar(
@@ -196,6 +213,7 @@ private fun BalanceAppShell(
             when (event) {
                 Lifecycle.Event.ON_RESUME -> {
                     viewModel.refreshToday()
+                    viewModel.resumePendingInstallIfPermitted(context)
                     AppTelemetry.logEvent(
                         name = "app_lifecycle_resume",
                         params = mapOf("active_tab" to currentTab.route)
@@ -437,6 +455,8 @@ private fun BalanceAppShell(
                                 },
                                 updateState = updateState,
                                 onCheckForUpdates = { viewModel.checkForUpdates(silent = false) },
+                                onStartInAppUpdate = { update -> viewModel.startInAppUpdate(context, update) },
+                                onCancelInAppUpdate = viewModel::cancelInAppUpdate,
                                 onSaveGithubRepo = viewModel::saveGithubRepo,
                                 onExportBackupToUri = { uri ->
                                     viewModel.exportBackupToUri(context.contentResolver, uri)
@@ -509,6 +529,24 @@ private fun BalanceAppShell(
                     )
                 }
                 showAccountDialog = false
+            }
+        )
+    }
+
+    if (showUpdatePromptDialog) {
+        InAppUpdateDialog(
+            updateState = updateState,
+            onStartInAppUpdate = { update -> viewModel.startInAppUpdate(context, update) },
+            onCancelInAppUpdate = viewModel::cancelInAppUpdate,
+            onOpenSettingsForBackup = {
+                viewModel.dismissUpdatePromptDialog()
+                selectTab(MainTab.ACCOUNTS, source = "update_signature_backup")
+            },
+            onDismiss = viewModel::dismissUpdatePromptDialog,
+            onShowLocalMessage = { message ->
+                scope.launch {
+                    snackbarHostState.showSnackbar(message)
+                }
             }
         )
     }

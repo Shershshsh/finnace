@@ -16,13 +16,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudDownload
-import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.SaveAlt
+import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.SystemUpdate
+import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -31,6 +33,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -55,12 +58,16 @@ import com.example.telemetry.AppTelemetry
 import com.example.ui.theme.LocalFinanceColors
 import com.example.ui.theme.MoneyTextStyles
 import com.example.updater.AppUpdateState
+import com.example.updater.InAppApkUpdater
+import kotlin.math.roundToInt
 
 @Composable
 fun UpdateAndBackupCard(
     effectiveGithubRepo: String,
     updateState: AppUpdateState,
     onCheckForUpdates: () -> Unit,
+    onStartInAppUpdate: (AppUpdateState.UpdateAvailable) -> Unit = {},
+    onCancelInAppUpdate: () -> Unit = {},
     onSaveGithubRepo: (String) -> Unit,
     onExportBackupToUri: (Uri) -> Unit,
     onReadBackupFromUri: (Uri, (Result<BackupSnapshot>) -> Unit) -> Unit,
@@ -70,6 +77,9 @@ fun UpdateAndBackupCard(
 ) {
     val context = LocalContext.current
     val financeColors = LocalFinanceColors.current
+    val installedSignatureShort = remember(context) {
+        InAppApkUpdater.getInstalledSigningFingerprintShort(context)
+    }
 
     var showRepoDialog by remember { mutableStateOf(false) }
     var pendingRestoreSnapshot by remember { mutableStateOf<BackupSnapshot?>(null) }
@@ -94,6 +104,12 @@ fun UpdateAndBackupCard(
                 }
             }
         }
+    }
+
+    val launchBackupExport = {
+        val today = CalendarDate.today()
+        val fileName = "finnace-backup-%04d-%02d-%02d.json".format(today.year, today.month, today.day)
+        exportLauncher.launch(fileName)
     }
 
     Surface(
@@ -130,7 +146,7 @@ fun UpdateAndBackupCard(
                 }
             }
 
-            // Current version + GitHub repo row
+            // Current version + GitHub repo + signing fingerprint row
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -143,7 +159,7 @@ fun UpdateAndBackupCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
                             text = "Версия finnace v${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})",
                             style = MoneyTextStyles.small,
@@ -161,6 +177,13 @@ fun UpdateAndBackupCard(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                        if (!installedSignatureShort.isNullOrBlank()) {
+                            Text(
+                                text = "Подпись: $installedSignatureShort",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                     IconButton(
                         onClick = { showRepoDialog = true },
@@ -175,9 +198,14 @@ fun UpdateAndBackupCard(
             }
 
             // Update check button
+            val isBusy = updateState is AppUpdateState.Checking ||
+                updateState is AppUpdateState.Downloading ||
+                updateState is AppUpdateState.Verifying ||
+                updateState is AppUpdateState.Installing
+
             FilledTonalButton(
                 onClick = onCheckForUpdates,
-                enabled = updateState !is AppUpdateState.Checking,
+                enabled = !isBusy,
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("check_updates_btn")
@@ -197,113 +225,27 @@ fun UpdateAndBackupCard(
             }
 
             // Update state display
-            when (updateState) {
-                AppUpdateState.Idle -> Unit
-                AppUpdateState.Checking -> Unit
-                AppUpdateState.NotConfigured -> {
-                    Text(
-                        text = "Укажите репозиторий GitHub в формате owner/repo, чтобы получать новые APK прямо из GitHub Releases.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                is AppUpdateState.UpToDate -> {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.testTag("update_status_up_to_date")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.CheckCircle,
-                            contentDescription = null,
-                            tint = financeColors.income,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text(
-                            text = "Установлена актуальная версия v${updateState.currentVersion}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = financeColors.income
-                        )
+            UpdateStatePanel(
+                updateState = updateState,
+                onStartInAppUpdate = onStartInAppUpdate,
+                onCancelInAppUpdate = onCancelInAppUpdate,
+                onOpenUnknownSourcesSettings = {
+                    runCatching {
+                        context.startActivity(InAppApkUpdater.createUnknownSourcesSettingsIntent(context))
+                    }.onFailure {
+                        onShowLocalMessage("Откройте настройки Android → Установка неизвестных приложений → finnace")
                     }
-                }
-                is AppUpdateState.Error -> {
-                    Text(
-                        text = updateState.message,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.testTag("update_status_error")
-                    )
-                }
-                is AppUpdateState.UpdateAvailable -> {
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("update_available_banner")
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.CloudDownload,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary
-                                )
-                                Text(
-                                    text = "Доступно обновление v${updateState.latestVersion}",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer
-                                )
-                            }
-                            if (updateState.releaseNotes.isNotBlank()) {
-                                Text(
-                                    text = updateState.releaseNotes.take(360),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                            Text(
-                                text = "APK установится поверх текущей версии — все счета, операции, кредитки, вклады и напоминания сохранятся.",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Button(
-                                onClick = {
-                                    AppTelemetry.logEvent(
-                                        name = "update_download_opened",
-                                        params = mapOf(
-                                            "latest_version" to updateState.latestVersion,
-                                            "is_direct_apk" to updateState.isDirectApk,
-                                            "url" to updateState.downloadUrl
-                                        ),
-                                        flushImmediately = true
-                                    )
-                                    runCatching {
-                                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(updateState.downloadUrl))
-                                        context.startActivity(intent)
-                                    }.onFailure {
-                                        onShowLocalMessage("Не удалось открыть браузер для загрузки")
-                                    }
-                                },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("download_update_apk_btn")
-                            ) {
-                                Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(if (updateState.isDirectApk) "Скачать APK" else "Открыть релиз на GitHub")
-                            }
-                        }
+                },
+                onOpenExternalReleasePage = { url ->
+                    runCatching {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                    }.onFailure {
+                        onShowLocalMessage("Не удалось открыть страницу релиза")
                     }
-                }
-            }
+                },
+                onTriggerBackupExport = launchBackupExport,
+                incomeColor = financeColors.income
+            )
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
 
@@ -314,7 +256,7 @@ fun UpdateAndBackupCard(
                     style = MaterialTheme.typography.titleSmall
                 )
                 Text(
-                    text = "Сохраните локальный файл перед переносом на другой телефон или крупным обновлением.",
+                    text = "Сохраните локальный файл перед переносом на другой телефон или сменой подписи APK.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -325,11 +267,7 @@ fun UpdateAndBackupCard(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 OutlinedButton(
-                    onClick = {
-                        val today = CalendarDate.today()
-                        val fileName = "finnace-backup-%04d-%02d-%02d.json".format(today.year, today.month, today.day)
-                        exportLauncher.launch(fileName)
-                    },
+                    onClick = launchBackupExport,
                     modifier = Modifier
                         .weight(1f)
                         .testTag("backup_export_btn")
@@ -404,6 +342,429 @@ fun UpdateAndBackupCard(
             }
         )
     }
+}
+
+@Composable
+private fun UpdateStatePanel(
+    updateState: AppUpdateState,
+    onStartInAppUpdate: (AppUpdateState.UpdateAvailable) -> Unit,
+    onCancelInAppUpdate: () -> Unit,
+    onOpenUnknownSourcesSettings: () -> Unit,
+    onOpenExternalReleasePage: (String) -> Unit,
+    onTriggerBackupExport: (() -> Unit)?,
+    incomeColor: androidx.compose.ui.graphics.Color
+) {
+    when (updateState) {
+        AppUpdateState.Idle -> Unit
+        AppUpdateState.Checking -> Unit
+        AppUpdateState.NotConfigured -> {
+            Text(
+                text = "Укажите репозиторий GitHub в формате owner/repo, чтобы обновлять приложение прямо внутри finnace.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        is AppUpdateState.UpToDate -> {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.testTag("update_status_up_to_date")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.CheckCircle,
+                    contentDescription = null,
+                    tint = incomeColor,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = "Установлена актуальная версия v${updateState.currentVersion}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = incomeColor
+                )
+            }
+        }
+        is AppUpdateState.UpdateAvailable -> {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("update_available_banner")
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.CloudDownload,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Column {
+                            Text(
+                                text = "Доступно обновление v${updateState.latestVersion}",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                            if (updateState.apkSizeBytes > 0L) {
+                                Text(
+                                    text = "Размер: ${InAppApkUpdater.formatBytesRu(updateState.apkSizeBytes)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                    if (updateState.releaseNotes.isNotBlank()) {
+                        Text(
+                            text = updateState.releaseNotes.take(320),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    Text(
+                        text = "Обновление скачается и установится поверх прямо внутри приложения — все счета, карты, вклады и операции сохранятся.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Button(
+                        onClick = {
+                            if (updateState.isDirectApk) {
+                                AppTelemetry.logEvent(
+                                    name = "inapp_update_clicked",
+                                    params = mapOf("latest_version" to updateState.latestVersion),
+                                    flushImmediately = true
+                                )
+                                onStartInAppUpdate(updateState)
+                            } else {
+                                onOpenExternalReleasePage(updateState.releasePageUrl)
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("download_update_apk_btn")
+                    ) {
+                        Icon(Icons.Outlined.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (updateState.isDirectApk) "Обновить сейчас" else "Открыть релиз на GitHub")
+                    }
+                }
+            }
+        }
+        is AppUpdateState.Downloading -> {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("update_downloading_banner")
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val fraction = updateState.progressFraction
+                    val pctText = fraction?.let { "${(it * 100f).roundToInt()}%" } ?: "…"
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Загрузка v${updateState.update.latestVersion} ($pctText)",
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                        Text(
+                            text = if (updateState.totalBytes > 0L) {
+                                "${InAppApkUpdater.formatBytesRu(updateState.bytesDownloaded)} / ${InAppApkUpdater.formatBytesRu(updateState.totalBytes)}"
+                            } else {
+                                InAppApkUpdater.formatBytesRu(updateState.bytesDownloaded)
+                            },
+                            style = MoneyTextStyles.caption,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (fraction != null) {
+                        LinearProgressIndicator(
+                            progress = { fraction },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    } else {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+                    OutlinedButton(
+                        onClick = onCancelInAppUpdate,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("cancel_update_download_btn")
+                    ) {
+                        Icon(Icons.Outlined.Close, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Отменить загрузку")
+                    }
+                }
+            }
+        }
+        is AppUpdateState.Verifying -> {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.padding(vertical = 4.dp)
+            ) {
+                CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                Text(
+                    text = "Проверяем подпись и совместимость v${updateState.update.latestVersion}…",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        is AppUpdateState.Installing -> {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.padding(vertical = 4.dp)
+            ) {
+                CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                Text(
+                    text = "Запускаем установку v${updateState.update.latestVersion} поверх текущей версии…",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        is AppUpdateState.PermissionRequired -> {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("update_permission_required_banner")
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Security,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = "Нужно разрешение на установку",
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                    }
+                    Text(
+                        text = "APK v${updateState.update.latestVersion} уже скачан и проверен. Включите тумблер «Разрешить установку» для finnace и вернитесь назад — обновление продолжится автоматически.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Button(
+                        onClick = onOpenUnknownSourcesSettings,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("open_install_permission_settings_btn")
+                    ) {
+                        Text("Открыть разрешение в настройках")
+                    }
+                }
+            }
+        }
+        is AppUpdateState.SignatureMismatch -> {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.4f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("update_signature_mismatch_banner")
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.WarningAmber,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error
+                        )
+                        Text(
+                            text = "Разные ключи подписи — Android не даст поставить поверх",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                    }
+                    Text(
+                        text = "Сейчас на телефоне стоит сборка с ключом ${updateState.installedFingerprintShort}, а в GitHub Releases — ключ ${updateState.apkFingerprintShort}. Так бывает 1 раз при переходе со сборки из AI Studio на релизы из GitHub.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Как перейти без потери данных (1 раз):\n" +
+                            "1. Сохраните JSON-копию кнопкой ниже.\n" +
+                            "2. Удалите текущее приложение finnace.\n" +
+                            "3. Установите APK из GitHub и восстановите копию.\n" +
+                            "После этого все будущие обновления будут ставиться поверх в 1 нажатие прямо внутри приложения!",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (onTriggerBackupExport != null) {
+                        Button(
+                            onClick = onTriggerBackupExport,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Outlined.SaveAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("1. Сохранить копию (JSON)")
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = { onOpenExternalReleasePage(updateState.update.downloadUrl) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("2. Скачать APK из GitHub в Загрузки")
+                    }
+                }
+            }
+        }
+        is AppUpdateState.VersionDowngrade -> {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.4f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "Версия на телефоне новее релиза",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer
+                    )
+                    Text(
+                        text = "Установлен build ${updateState.installedVersionCode}, а в релизе build ${updateState.apkVersionCode}. Android запрещает понижать версию поверх.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+        }
+        is AppUpdateState.Error -> {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = updateState.message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.testTag("update_status_error")
+                )
+                updateState.retryUpdate?.let { retry ->
+                    OutlinedButton(
+                        onClick = { onStartInAppUpdate(retry) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Попробовать снова")
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Built-in auto-popup update dialog displayed directly inside finnace when a newer GitHub Release
+ * is found on app launch. Handles download progress, verification, permission redirect, and install.
+ */
+@Composable
+fun InAppUpdateDialog(
+    updateState: AppUpdateState,
+    onStartInAppUpdate: (AppUpdateState.UpdateAvailable) -> Unit,
+    onCancelInAppUpdate: () -> Unit,
+    onOpenSettingsForBackup: () -> Unit,
+    onDismiss: () -> Unit,
+    onShowLocalMessage: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val financeColors = LocalFinanceColors.current
+
+    val isActiveState = updateState is AppUpdateState.UpdateAvailable ||
+        updateState is AppUpdateState.Downloading ||
+        updateState is AppUpdateState.Verifying ||
+        updateState is AppUpdateState.PermissionRequired ||
+        updateState is AppUpdateState.Installing ||
+        updateState is AppUpdateState.SignatureMismatch ||
+        updateState is AppUpdateState.VersionDowngrade ||
+        (updateState is AppUpdateState.Error && updateState.retryUpdate != null)
+
+    if (!isActiveState) return
+
+    val canDismiss = updateState !is AppUpdateState.Downloading &&
+        updateState !is AppUpdateState.Verifying &&
+        updateState !is AppUpdateState.Installing
+
+    AlertDialog(
+        onDismissRequest = { if (canDismiss) onDismiss() },
+        icon = {
+            Icon(
+                imageVector = Icons.Outlined.SystemUpdate,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary
+            )
+        },
+        title = { Text("Обновление finnace") },
+        text = {
+            UpdateStatePanel(
+                updateState = updateState,
+                onStartInAppUpdate = onStartInAppUpdate,
+                onCancelInAppUpdate = onCancelInAppUpdate,
+                onOpenUnknownSourcesSettings = {
+                    runCatching {
+                        context.startActivity(InAppApkUpdater.createUnknownSourcesSettingsIntent(context))
+                    }.onFailure {
+                        onShowLocalMessage("Откройте настройки Android → Установка неизвестных приложений → finnace")
+                    }
+                },
+                onOpenExternalReleasePage = { url ->
+                    runCatching {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                    }.onFailure {
+                        onShowLocalMessage("Не удалось открыть страницу релиза")
+                    }
+                },
+                onTriggerBackupExport = onOpenSettingsForBackup,
+                incomeColor = financeColors.income
+            )
+        },
+        confirmButton = {
+            if (canDismiss) {
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("dismiss_inapp_update_dialog_btn")
+                ) {
+                    Text("Позже")
+                }
+            }
+        }
+    )
 }
 
 @Composable

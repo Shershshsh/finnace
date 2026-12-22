@@ -1,6 +1,7 @@
 package com.example.ui
 
 import android.content.ContentResolver
+import android.content.Context
 import android.net.Uri
 import android.os.Build
 import androidx.lifecycle.ViewModel
@@ -30,10 +31,15 @@ import com.example.domain.GracePeriodCalculator
 import com.example.domain.GraceUrgency
 import com.example.domain.PaymentScheduleEvent
 import com.example.telemetry.AppTelemetry
+import com.example.updater.ApkCompatibilityResult
 import com.example.updater.AppUpdateState
 import com.example.updater.GitHubReleaseChecker
+import com.example.updater.InAppApkUpdater
+import com.example.updater.InstallStatusEvent
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -46,6 +52,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
 enum class AnalyticsPeriod(val labelRu: String) {
@@ -152,11 +159,37 @@ class BalanceViewModel(
 
     private val _updateState = MutableStateFlow<AppUpdateState>(AppUpdateState.Idle)
     val updateState: StateFlow<AppUpdateState> = _updateState.asStateFlow()
+    private val _showUpdatePromptDialog = MutableStateFlow(false)
+    val showUpdatePromptDialog: StateFlow<Boolean> = _showUpdatePromptDialog.asStateFlow()
     private val startupUpdateChecked = AtomicBoolean(false)
+    private var activeUpdateJob: Job? = null
+    private var lastUpdateCandidate: AppUpdateState.UpdateAvailable? = null
 
     init {
         safeLaunch("init_repository") {
             repository.ensureInitialized()
+        }
+        viewModelScope.launch {
+            InAppApkUpdater.installEvents.collect { event ->
+                when (event) {
+                    is InstallStatusEvent.PendingUserAction -> Unit
+                    InstallStatusEvent.Succeeded -> {
+                        val candidate = lastUpdateCandidate
+                        _showUpdatePromptDialog.value = false
+                        _updateState.value = AppUpdateState.UpToDate(
+                            currentVersion = candidate?.latestVersion ?: BuildConfig.VERSION_NAME,
+                            latestVersion = candidate?.latestVersion ?: BuildConfig.VERSION_NAME
+                        )
+                        _messages.emit(UiMessage("Обновление установлено"))
+                    }
+                    is InstallStatusEvent.Failed -> {
+                        _updateState.value = AppUpdateState.Error(
+                            message = event.userMessage,
+                            retryUpdate = lastUpdateCandidate
+                        )
+                    }
+                }
+            }
         }
     }
 
@@ -619,11 +652,170 @@ class BalanceViewModel(
                 currentVersionName = BuildConfig.VERSION_NAME,
                 trigger = if (silent) "app_launch" else "manual_settings"
             )
+            if (result is AppUpdateState.UpdateAvailable) {
+                lastUpdateCandidate = result
+            }
             if (!silent || result is AppUpdateState.UpdateAvailable) {
                 _updateState.value = result
             }
             if (silent && result is AppUpdateState.UpdateAvailable) {
-                _messages.emit(UiMessage("Доступно обновление finnace v${result.latestVersion} (см. Настройки)"))
+                _showUpdatePromptDialog.value = true
+            }
+        }
+    }
+
+    fun dismissUpdatePromptDialog() {
+        _showUpdatePromptDialog.value = false
+    }
+
+    fun startInAppUpdate(context: Context, update: AppUpdateState.UpdateAvailable) {
+        if (!update.isDirectApk) {
+            _updateState.value = AppUpdateState.Error(
+                message = "В этом релизе GitHub не прикреплён APK-файл.",
+                retryUpdate = update
+            )
+            return
+        }
+        lastUpdateCandidate = update
+        activeUpdateJob?.cancel()
+        val appContext = context.applicationContext
+
+        activeUpdateJob = viewModelScope.launch {
+            _updateState.value = AppUpdateState.Downloading(
+                update = update,
+                bytesDownloaded = 0L,
+                totalBytes = update.apkSizeBytes
+            )
+            try {
+                val downloadResult = InAppApkUpdater.downloadApk(
+                    context = appContext,
+                    downloadUrl = update.downloadUrl,
+                    expectedSizeBytes = update.apkSizeBytes,
+                    onProgress = { downloaded, total ->
+                        _updateState.value = AppUpdateState.Downloading(
+                            update = update,
+                            bytesDownloaded = downloaded,
+                            totalBytes = total
+                        )
+                    }
+                )
+                val apkFile = downloadResult.getOrElse { err ->
+                    _updateState.value = AppUpdateState.Error(
+                        message = err.message ?: "Не удалось скачать APK обновления",
+                        retryUpdate = update
+                    )
+                    return@launch
+                }
+
+                verifyAndLaunchInstall(appContext, update, apkFile)
+            } catch (ce: CancellationException) {
+                _updateState.value = update
+                throw ce
+            } catch (err: Exception) {
+                AppTelemetry.logError("inapp_update_flow", "Unexpected error in startInAppUpdate", err)
+                _updateState.value = AppUpdateState.Error(
+                    message = err.message ?: "Ошибка обновления",
+                    retryUpdate = update
+                )
+            }
+        }
+    }
+
+    fun cancelInAppUpdate() {
+        activeUpdateJob?.cancel()
+        activeUpdateJob = null
+        val candidate = lastUpdateCandidate
+        if (candidate != null) {
+            _updateState.value = candidate
+        }
+    }
+
+    fun resumePendingInstallIfPermitted(context: Context) {
+        val current = _updateState.value as? AppUpdateState.PermissionRequired ?: return
+        val appContext = context.applicationContext
+        if (!InAppApkUpdater.canRequestPackageInstalls(appContext)) return
+        val apkPath = current.apkFilePath ?: return
+        val apkFile = File(apkPath)
+        if (!apkFile.isFile) {
+            startInAppUpdate(appContext, current.update)
+            return
+        }
+        activeUpdateJob?.cancel()
+        activeUpdateJob = viewModelScope.launch {
+            commitInstallSession(appContext, current.update, apkFile)
+        }
+    }
+
+    private suspend fun verifyAndLaunchInstall(
+        appContext: Context,
+        update: AppUpdateState.UpdateAvailable,
+        apkFile: File
+    ) {
+        _updateState.value = AppUpdateState.Verifying(update)
+        when (val check = InAppApkUpdater.verifyDownloadedApk(appContext, apkFile)) {
+            is ApkCompatibilityResult.Compatible -> {
+                if (!InAppApkUpdater.canRequestPackageInstalls(appContext)) {
+                    _updateState.value = AppUpdateState.PermissionRequired(
+                        update = update,
+                        apkFilePath = apkFile.absolutePath
+                    )
+                    return
+                }
+                commitInstallSession(appContext, update, apkFile)
+            }
+            is ApkCompatibilityResult.SignatureMismatch -> {
+                _updateState.value = AppUpdateState.SignatureMismatch(
+                    update = update,
+                    installedFingerprintShort = check.installedFingerprintShort,
+                    apkFingerprintShort = check.apkFingerprintShort,
+                    apkFilePath = apkFile.absolutePath
+                )
+            }
+            is ApkCompatibilityResult.VersionDowngrade -> {
+                apkFile.delete()
+                _updateState.value = AppUpdateState.VersionDowngrade(
+                    update = update,
+                    installedVersionCode = check.installedVersionCode,
+                    apkVersionCode = check.apkVersionCode
+                )
+            }
+            is ApkCompatibilityResult.WrongPackage -> {
+                apkFile.delete()
+                _updateState.value = AppUpdateState.Error(
+                    message = "APK в релизе относится к другому пакету (${check.actualPackage}).",
+                    retryUpdate = update
+                )
+            }
+            is ApkCompatibilityResult.InvalidApk -> {
+                apkFile.delete()
+                _updateState.value = AppUpdateState.Error(
+                    message = check.reason,
+                    retryUpdate = update
+                )
+            }
+        }
+    }
+
+    private suspend fun commitInstallSession(
+        appContext: Context,
+        update: AppUpdateState.UpdateAvailable,
+        apkFile: File
+    ) {
+        _updateState.value = AppUpdateState.Installing(
+            update = update,
+            apkFilePath = apkFile.absolutePath
+        )
+        val sessionResult = InAppApkUpdater.startPackageInstallerSession(appContext, apkFile)
+        sessionResult.onFailure { err ->
+            // Fallback to system FileProvider installer Intent if PackageInstaller session fails
+            runCatching {
+                appContext.startActivity(InAppApkUpdater.createViewApkIntent(appContext, apkFile))
+            }.onFailure { fallbackErr ->
+                AppTelemetry.logError("inapp_update_fallback", "Both PackageInstaller and FileProvider install failed", fallbackErr)
+                _updateState.value = AppUpdateState.Error(
+                    message = err.message ?: "Не удалось запустить системный установщик Android",
+                    retryUpdate = update
+                )
             }
         }
     }

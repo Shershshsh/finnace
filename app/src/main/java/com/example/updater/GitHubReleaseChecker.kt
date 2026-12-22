@@ -34,19 +34,57 @@ sealed interface AppUpdateState {
         val releaseName: String,
         val releaseNotes: String,
         val downloadUrl: String,
+        val apkFileName: String? = null,
         val isDirectApk: Boolean,
         val apkSizeBytes: Long,
         val releasePageUrl: String,
         val publishedAt: String
     ) : AppUpdateState
 
-    data class Error(val message: String) : AppUpdateState
+    data class Downloading(
+        val update: UpdateAvailable,
+        val bytesDownloaded: Long,
+        val totalBytes: Long
+    ) : AppUpdateState {
+        val progressFraction: Float?
+            get() = if (totalBytes > 0L) (bytesDownloaded.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else null
+    }
+
+    data class Verifying(
+        val update: UpdateAvailable
+    ) : AppUpdateState
+
+    data class PermissionRequired(
+        val update: UpdateAvailable,
+        val apkFilePath: String?
+    ) : AppUpdateState
+
+    data class Installing(
+        val update: UpdateAvailable,
+        val apkFilePath: String
+    ) : AppUpdateState
+
+    data class SignatureMismatch(
+        val update: UpdateAvailable,
+        val installedFingerprintShort: String,
+        val apkFingerprintShort: String,
+        val apkFilePath: String
+    ) : AppUpdateState
+
+    data class VersionDowngrade(
+        val update: UpdateAvailable,
+        val installedVersionCode: Long,
+        val apkVersionCode: Long
+    ) : AppUpdateState
+
+    data class Error(
+        val message: String,
+        val retryUpdate: UpdateAvailable? = null
+    ) : AppUpdateState
 }
 
 /**
- * Checks GitHub Releases API for newer finnace APKs.
- * Delegates APK download/installation to the system browser/installer via Intent.ACTION_VIEW
- * so no high-risk REQUEST_INSTALL_PACKAGES permission is needed.
+ * Checks GitHub Releases API for newer finnace APKs for the built-in self-updater.
  */
 object GitHubReleaseChecker {
 
@@ -137,6 +175,7 @@ object GitHubReleaseChecker {
                     releaseName = release.releaseName.ifBlank { "finnace v$latestClean" },
                     releaseNotes = release.releaseNotes.trim(),
                     downloadUrl = downloadUrl,
+                    apkFileName = release.apkFileName,
                     isDirectApk = release.apkDownloadUrl != null,
                     apkSizeBytes = release.apkSizeBytes,
                     releasePageUrl = release.releasePageUrl,

@@ -401,6 +401,7 @@ class FinnaceComposeUiRobolectricTest {
             publishedAt = "2026-12-22"
         )
         var checkClicked = false
+        var startInAppClicked = false
 
         composeRule.setContent {
             BalanceTheme {
@@ -415,7 +416,8 @@ class FinnaceComposeUiRobolectricTest {
                     onDepositRemindersToggle = {},
                     onShowLocalMessage = {},
                     updateState = updateAvailable,
-                    onCheckForUpdates = { checkClicked = true }
+                    onCheckForUpdates = { checkClicked = true },
+                    onStartInAppUpdate = { startInAppClicked = true }
                 )
             }
         }
@@ -427,6 +429,10 @@ class FinnaceComposeUiRobolectricTest {
         composeRule.onNodeWithTag("download_update_apk_btn").assertIsDisplayed()
         composeRule.onNodeWithTag("backup_export_btn").assertIsDisplayed()
         composeRule.onNodeWithTag("backup_import_btn").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("download_update_apk_btn").performClick()
+        composeRule.waitForIdle()
+        assertTrue(startInAppClicked)
 
         composeRule.onNodeWithTag("check_updates_btn").performClick()
         composeRule.waitForIdle()

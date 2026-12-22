@@ -154,7 +154,14 @@ jobs:
           fi
 
           cp "${SRC_APK}" "${OUT_APK}"
+          CERT_SHA256=""
+          if [[ "${{ steps.signing.outputs.build_variant }}" == "release" ]]; then
+            CERT_SHA256=$(keytool -list -v -keystore "${KEYSTORE_PATH}" -alias upload -storepass "${STORE_PASSWORD}" 2>/dev/null | awk '/SHA256:/ {print $2; exit}')
+          else
+            CERT_SHA256=$(keytool -list -v -keystore debug.keystore -alias androiddebugkey -storepass android 2>/dev/null | awk '/SHA256:/ {print $2; exit}')
+          fi
           echo "apk_path=${OUT_APK}" >> "$GITHUB_OUTPUT"
+          echo "cert_sha256=${CERT_SHA256}" >> "$GITHUB_OUTPUT"
           ls -lh "${OUT_APK}"
 
       - name: Upload APK build artifact
@@ -174,13 +181,17 @@ jobs:
           VER_CODE: ${{ steps.version.outputs.version_code }}
           BUILD_VARIANT: ${{ steps.signing.outputs.build_variant }}
           APK_PATH: ${{ steps.apk.outputs.apk_path }}
+          CERT_SHA256: ${{ steps.apk.outputs.cert_sha256 }}
         run: |
           NOTES=$(cat <<EOF
-          ### Установка поверх текущей версии (бесшовное обновление)
-          Скачайте прикреплённый файл \`${APK_PATH}\` на телефон и откройте его — Android обновит **finnace** поверх текущей установки с полным сохранением счетов, операций, кредитных карт, вкладов и напоминаний.
+          ### Встроенное обновление прямо внутри finnace
+          Откройте **finnace** на телефоне — приложение само найдёт этот релиз и предложит нажать **«Обновить сейчас»** (или в разделе **Счета и настройки → Проверить обновления**). Все счета, операции, кредитки, вклады и напоминания сохранятся.
 
           - **Версия**: \`${VER_NAME}\` (build \`${VER_CODE}\`)
           - **Тип подписи**: \`${BUILD_VARIANT}\`
+          - **Отпечаток SHA-256**: \`${CERT_SHA256}\`
+
+          > Если на телефоне стояла старая сборка, скачанная напрямую из AI Studio с другим ключом подписи, сделайте 1 раз перенос через **Настройки → Сохранить (JSON)** → удалите старую версию → установите этот APK → **Восстановить**. Все следующие релизы из GitHub будут ставиться поверх автоматически в 1 нажатие.
           EOF
           )
 
@@ -203,4 +214,5 @@ jobs:
             echo "- **Скачать APK напрямую:** [${APK_PATH}](${APK_URL})"
             echo "- **Страница релиза:** [${TAG_NAME}](${RELEASE_URL})"
             echo "- **Версия:** \`${VER_NAME}\` (build \`${VER_CODE}\`, подпись: \`${BUILD_VARIANT}\`)"
+            echo "- **SHA-256 подписи:** \`${CERT_SHA256}\`"
           } >> "$GITHUB_STEP_SUMMARY"

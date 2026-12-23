@@ -56,7 +56,8 @@ enum class ScheduleEventType(val labelRu: String) {
     CREDIT_GRACE_END("Конец грейса"),
     DEPOSIT_MATURITY("Закрытие вклада"),
     SAVINGS_PAYOUT("Выплата процентов"),
-    SAVINGS_PROMO_END("Конец промо-ставки")
+    SAVINGS_PROMO_END("Конец промо-ставки"),
+    SAVINGS_PLANNED_END("План. закрытие счёта")
 }
 
 data class PaymentScheduleEvent(
@@ -420,10 +421,13 @@ object GracePeriodCalculator {
             } else {
                 // Savings account: payout date + optional promo-rate end date
                 info.nextPayoutDate?.let { payoutDate ->
-                    if (payoutDate <= horizonDate) {
+                    val beforePlannedEnd = info.plannedEndDate == null || payoutDate <= info.plannedEndDate
+                    if (payoutDate <= horizonDate && beforePlannedEnd) {
                         val days = today.daysUntil(payoutDate)
                         val extraTip = if (productType == DepositProductType.SAVINGS_MIN_BALANCE) {
-                            "Окно для снятия/пополнения без потерь"
+                            val (_, _, nextEndExcl) = DepositCalculator.computeSavingsBillingPeriod(deposit.payoutDay, today)
+                            val winEnd = nextEndExcl.plusDays(DepositCalculator.MIN_BALANCE_SAFE_WINDOW_DAYS)
+                            "Окно снятия без потерь: ${nextEndExcl.formatShortRu()}–${winEnd.formatShortRu()}"
                         } else {
                             "Накопительный счёт (${productType.shortTitleRu})"
                         }
@@ -455,6 +459,25 @@ object GracePeriodCalculator {
                                 title = deposit.title,
                                 bankName = deposit.bankName,
                                 subtitle = "Ставка снизится с ${MoneyFormatter.formatRateBps(deposit.promoRateBps)} до ${MoneyFormatter.formatRateBps(deposit.annualRateBps)}",
+                                amountKopecks = deposit.principalKopecks,
+                                depositId = deposit.id,
+                                isUrgent = days <= 7
+                            )
+                        )
+                    }
+                }
+                info.plannedEndDate?.let { plannedEnd ->
+                    if (plannedEnd in oldestExpiredDeposit..horizonDate) {
+                        val days = today.daysUntil(plannedEnd)
+                        events.add(
+                            PaymentScheduleEvent(
+                                id = "sav_end_${deposit.id}_${plannedEnd.toEpochDay()}",
+                                date = plannedEnd,
+                                daysUntil = days,
+                                type = ScheduleEventType.SAVINGS_PLANNED_END,
+                                title = deposit.title,
+                                bankName = deposit.bankName,
+                                subtitle = "Плановый вывод со счёта (${productType.shortTitleRu})",
                                 amountKopecks = deposit.principalKopecks,
                                 depositId = deposit.id,
                                 isUrgent = days <= 7

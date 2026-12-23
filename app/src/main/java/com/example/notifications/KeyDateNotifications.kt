@@ -308,6 +308,32 @@ object KeyDateAlarmScheduler {
                             }
                         }
                     }
+
+                    calc.plannedEndDate?.let { plannedEnd ->
+                        offsets.forEachIndexed { idx, offset ->
+                            val triggerDate = plannedEnd.plusDays(-offset)
+                            val triggerMillis = triggerDate.toLocalMillisAtHour(10, 30)
+                            if (triggerMillis > nowMillis) {
+                                val whenLabel = when (offset) {
+                                    0 -> "Сегодня плановое закрытие счёта"
+                                    1 -> "Завтра плановое закрытие счёта"
+                                    else -> "Через $offset дн. плановое закрытие счёта"
+                                }
+                                val reqCode = (55000 + deposit.id * 10 + idx).toInt()
+                                scheduleSingle(
+                                    context = context,
+                                    alarmManager = alarmManager,
+                                    requestCode = reqCode,
+                                    triggerMillis = triggerMillis,
+                                    channelId = NotificationHelper.CHANNEL_DEPOSIT,
+                                    title = "${deposit.bankName}: ${deposit.title}",
+                                    body = "$whenLabel (${plannedEnd.formatShortRu()}). Сумма: ${MoneyFormatter.formatKopecks(deposit.principalKopecks)}."
+                                )
+                                scheduledCodes.add(reqCode.toString())
+                                depositAlarms++
+                            }
+                        }
+                    }
                 }
             }
         }

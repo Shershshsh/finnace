@@ -31,7 +31,7 @@ data class BackupSnapshot(
 object BackupCodec {
 
     const val FORMAT_APP_ID = "finnace"
-    const val CURRENT_SCHEMA_VERSION = 3
+    const val CURRENT_SCHEMA_VERSION = 4
 
     fun encode(snapshot: BackupSnapshot): String {
         val root = JSONObject().apply {
@@ -160,6 +160,8 @@ object BackupCodec {
                                 putNullableInt("promoRateBps", dep.promoRateBps)
                                 putNullableLong("promoEndEpochDay", dep.promoEndEpochDay)
                                 put("capitalizationEnabled", dep.capitalizationEnabled)
+                                putNullableLong("plannedEndEpochDay", dep.plannedEndEpochDay)
+                                put("excludeFromLiquidityBuffer", dep.excludeFromLiquidityBuffer)
                             }
                         )
                     }
@@ -287,7 +289,9 @@ object BackupCodec {
                 payoutDay = obj.optInt("payoutDay", 1),
                 promoRateBps = obj.optNullableInt("promoRateBps"),
                 promoEndEpochDay = obj.optNullableLong("promoEndEpochDay"),
-                capitalizationEnabled = obj.optBoolean("capitalizationEnabled", true)
+                capitalizationEnabled = obj.optBoolean("capitalizationEnabled", true),
+                plannedEndEpochDay = obj.optNullableLong("plannedEndEpochDay"),
+                excludeFromLiquidityBuffer = obj.optBoolean("excludeFromLiquidityBuffer", false)
             )
         }
 

@@ -676,5 +676,136 @@ class FinnaceComposeUiRobolectricTest {
         composeRule.onNodeWithTag("settings_debit_accounts_section").assertIsDisplayed()
         composeRule.onNodeWithTag("settings_credit_accounts_section").assertIsDisplayed()
         composeRule.onNodeWithTag("settings_credit_row_2").assertIsDisplayed()
+
+        // Collapse credit section -> row hides, header stays visible with debt summary
+        composeRule.onNodeWithTag("settings_credit_toggle").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_credit_row_2").assertDoesNotExist()
+        composeRule.onNodeWithTag("settings_credit_accounts_section").assertIsDisplayed()
+
+        // Re-expand credit section -> row returns
+        composeRule.onNodeWithTag("settings_credit_toggle").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_credit_row_2").assertIsDisplayed()
+
+        // Collapse debit section -> debit header stays visible
+        composeRule.onNodeWithTag("settings_debit_toggle").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_debit_accounts_section").assertIsDisplayed()
+    }
+
+    @Test
+    fun depositEditorSheet_savingsPlannedEndAndExcludeBufferSwitch_persistOnSave() {
+        val today = CalendarDate(2026, 3, 1)
+        val existingSavings = DepositEntity(
+            id = 5L,
+            bankName = "Т-Банк",
+            title = "Социальный вклад",
+            principalKopecks = 10_000_000L,
+            annualRateBps = 3500,
+            startEpochDay = today.toEpochDay(),
+            endEpochDay = today.plusMonths(1).toEpochDay(),
+            productType = DepositProductType.SAVINGS_DAILY.storageKey,
+            payoutDay = 31
+        )
+        var saved: DepositEntity? = null
+
+        composeRule.setContent {
+            BalanceTheme {
+                DepositEditorSheet(
+                    existingDeposit = existingSavings,
+                    onDismiss = {},
+                    onDelete = {},
+                    onSave = { saved = it }
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("savings_planned_end_input").performScrollTo().performTextInput("15.05.2026")
+        composeRule.onNodeWithTag("savings_exclude_buffer_switch").performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("deposit_save_btn").performScrollTo().assertIsEnabled().performClick()
+        composeRule.waitForIdle()
+
+        val result = requireNotNull(saved)
+        assertEquals(CalendarDate(2026, 5, 15).toEpochDay(), result.plannedEndEpochDay)
+        assertTrue(result.excludeFromLiquidityBuffer)
+    }
+
+    @Test
+    fun analyticsScreen_carouselTabShowsProtectedNoticeAnd100PercentCoverageCap() {
+        val today = CalendarDate(2026, 3, 1)
+        val card = CreditCardEntity(
+            id = 1L,
+            accountId = 1L,
+            bankName = "Т-Банк",
+            cardName = "Платинум",
+            creditLimitKopecks = 20_000_000L,
+            currentDebtKopecks = 10_000_000L, // 100k debt
+            graceMode = GraceMode.CALENDAR_MONTH_END.storageKey,
+            graceDays = 31,
+            statementDay = 1,
+            paymentPeriodDays = 20,
+            graceStartEpochDay = today.toEpochDay(),
+            minPaymentDay = 31,
+            minPaymentPercentBps = 300
+        )
+        val socialDaily = DepositEntity(
+            id = 10L,
+            bankName = "ВТБ",
+            title = "Социальный 35%",
+            principalKopecks = 10_000_000L, // 100k at 35%
+            annualRateBps = 3500,
+            startEpochDay = today.toEpochDay(),
+            endEpochDay = today.plusMonths(1).toEpochDay(),
+            productType = DepositProductType.SAVINGS_DAILY.storageKey,
+            payoutDay = 31
+        )
+        val normalDeposit = DepositEntity(
+            id = 11L,
+            bankName = "Сбер",
+            title = "Вклад 15%",
+            principalKopecks = 8_300_000L, // 83k -> total 183k vs 100k debt (183% raw!)
+            annualRateBps = 1500,
+            startEpochDay = today.toEpochDay(),
+            endEpochDay = today.plusMonths(3).toEpochDay(),
+            productType = DepositProductType.DEPOSIT.storageKey
+        )
+        val snap = com.example.domain.CarouselAnalyticsCalculator.calculate(
+            cards = listOf(card),
+            deposits = listOf(socialDaily, normalDeposit),
+            today = today
+        )
+        val uiState = BalanceUiState(
+            isLoading = false,
+            today = today,
+            creditCards = listOf(GracePeriodCalculator.calculateCardStatus(card, today)),
+            deposits = listOf(
+                DepositCalculator.calculate(socialDaily, today),
+                DepositCalculator.calculate(normalDeposit, today)
+            ),
+            carouselAnalytics = snap
+        )
+
+        composeRule.setContent {
+            BalanceTheme {
+                AnalyticsScreen(
+                    uiState = uiState,
+                    initialMainTab = 1,
+                    onSelectPeriod = {},
+                    onShiftPeriod = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("carousel_protected_accounts_notice").assertIsDisplayed()
+        composeRule.onNodeWithTag("carousel_weighted_rate_badge").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("carousel_breakdown_toggle").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("carousel_debt_coverage_badge").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Покрытие 100%").assertIsDisplayed()
     }
 }

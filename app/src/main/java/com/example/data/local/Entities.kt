@@ -104,7 +104,9 @@ data class DepositEntity(
     val payoutDay: Int = 1, // 1..31 (31 = последний день месяца)
     val promoRateBps: Int? = null,
     val promoEndEpochDay: Long? = null,
-    val capitalizationEnabled: Boolean = true
+    val capitalizationEnabled: Boolean = true,
+    val plannedEndEpochDay: Long? = null, // Optional max-hold / planned closure date for savings accounts
+    val excludeFromLiquidityBuffer: Boolean = false // Manual flag to keep high-yield / strategic savings out of spendable buffer
 )
 
 @Entity(tableName = "savings_movements")

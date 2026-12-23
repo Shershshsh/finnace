@@ -94,6 +94,7 @@ fun AnalyticsScreen(
         uiState.carouselAnalytics ?: CarouselAnalyticsCalculator.calculate(
             cards = uiState.creditCards.map { it.card },
             deposits = uiState.deposits.map { it.deposit },
+            movementsByDepositId = uiState.deposits.associate { it.deposit.id to it.movements },
             today = uiState.today
         )
     }

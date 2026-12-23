@@ -171,7 +171,9 @@ class SeamlessUpdateAndBackupRobolectricTest {
                 payoutDay = 31,
                 promoRateBps = 2100,
                 promoEndEpochDay = today.plusDays(60).toEpochDay(),
-                capitalizationEnabled = true
+                capitalizationEnabled = true,
+                plannedEndEpochDay = today.plusDays(45).toEpochDay(),
+                excludeFromLiquidityBuffer = true
             )
         )
         val savingsId = repo.deposits.first().first { it.productType == DepositProductType.SAVINGS_DAILY.storageKey }.id
@@ -181,7 +183,7 @@ class SeamlessUpdateAndBackupRobolectricTest {
         // Export full JSON backup
         val json = repo.exportBackupJson()
         val decoded = BackupCodec.decode(json).getOrThrow()
-        assertEquals(3, decoded.schemaVersion)
+        assertEquals(4, decoded.schemaVersion)
         assertEquals(2, decoded.accounts.size)
         assertEquals(1, decoded.creditCards.size)
         assertEquals(2, decoded.deposits.size)
@@ -215,6 +217,8 @@ class SeamlessUpdateAndBackupRobolectricTest {
             val restoredSavings = restoredDeposits.first { it.productType == DepositProductType.SAVINGS_DAILY.storageKey }
             assertEquals(15_000_000L, restoredSavings.principalKopecks)
             assertEquals(2100, restoredSavings.promoRateBps)
+            assertEquals(today.plusDays(45).toEpochDay(), restoredSavings.plannedEndEpochDay)
+            assertTrue(restoredSavings.excludeFromLiquidityBuffer)
             assertEquals(1, freshDb.savingsMovementDao().getAllMovementsOnce().size)
             assertFalse(prefs.preferencesFlow.first().creditRemindersEnabled)
 
@@ -346,10 +350,63 @@ class SeamlessUpdateAndBackupRobolectricTest {
                 assertTrue(cursor.moveToFirst())
                 assertEquals(1, cursor.getInt(0))
             }
+
+            // Continue chain: MIGRATION_3_4 preserves existing rows with safe nullable/default values
+            AppDatabase.MIGRATION_3_4.migrate(rawDb)
+            rawDb.query("SELECT plannedEndEpochDay, excludeFromLiquidityBuffer FROM deposits WHERE id = 7").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertTrue(cursor.isNull(0))
+                assertEquals(0, cursor.getInt(1))
+            }
         } finally {
             helper.close()
             context.deleteDatabase(dbName)
         }
+    }
+
+    @Test
+    fun backupCodec_decodesLegacyV3JsonWithDefaultsForNewSavingsFields() {
+        val v3Json = """
+            {
+              "app": "finnace",
+              "schemaVersion": 3,
+              "exportedAtMillis": 1766318400000,
+              "preferences": { "creditRemindersEnabled": true, "depositRemindersEnabled": true },
+              "accounts": [],
+              "categories": [],
+              "creditCards": [],
+              "deposits": [
+                {
+                  "id": 9,
+                  "bankName": "Сбер",
+                  "title": "Старый счёт",
+                  "ownerLabel": "",
+                  "principalKopecks": 5000000,
+                  "annualRateBps": 1600,
+                  "startEpochDay": 20000,
+                  "endEpochDay": 20030,
+                  "payoutMode": "MONTHLY_PAYOUT",
+                  "note": "",
+                  "notify7Days": true,
+                  "notify3Days": true,
+                  "notify1Day": true,
+                  "notifyOnDay": true,
+                  "isClosed": false,
+                  "productType": "SAVINGS_DAILY",
+                  "payoutDay": 31,
+                  "capitalizationEnabled": false
+                }
+              ],
+              "savingsMovements": [],
+              "transactions": []
+            }
+        """.trimIndent()
+        val decoded = BackupCodec.decode(v3Json).getOrThrow()
+        assertEquals(3, decoded.schemaVersion)
+        val dep = decoded.deposits.single()
+        assertEquals(9L, dep.id)
+        assertEquals(null, dep.plannedEndEpochDay)
+        assertFalse(dep.excludeFromLiquidityBuffer)
     }
 }
 

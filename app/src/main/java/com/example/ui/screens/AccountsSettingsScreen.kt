@@ -113,6 +113,8 @@ fun AccountsSettingsScreen(
     var showArchived by remember { mutableStateOf(false) }
     var showNotifications by remember { mutableStateOf(false) }
     var showCategories by remember { mutableStateOf(false) }
+    var debitExpanded by remember { mutableStateOf(true) }
+    var creditExpanded by remember { mutableStateOf(true) }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -180,13 +182,19 @@ fun AccountsSettingsScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { debitExpanded = !debitExpanded }
+                            .padding(vertical = 4.dp)
+                            .testTag("settings_debit_toggle"),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.weight(1f)
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.AccountBalanceWallet,
@@ -199,28 +207,41 @@ fun AccountsSettingsScreen(
                                 style = MaterialTheme.typography.titleSmall
                             )
                         }
-                        Text(
-                            text = MoneyFormatter.formatCompactKopecks(uiState.ownFundsKopecks),
-                            style = MoneyTextStyles.small,
-                            color = financeColors.income
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = MoneyFormatter.formatCompactKopecks(uiState.ownFundsKopecks),
+                                style = MoneyTextStyles.small,
+                                color = financeColors.income
+                            )
+                            IconButton(onClick = { debitExpanded = !debitExpanded }) {
+                                Icon(
+                                    imageVector = if (debitExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                    contentDescription = if (debitExpanded) "Свернуть дебетовые счета" else "Развернуть дебетовые счета",
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
                     }
 
-                    if (debitAccounts.isEmpty()) {
-                        Text(
-                            text = "Собственные счета ещё не добавлены. Нажмите «+ Счёт», чтобы добавить карты Т-Банка, Сбера, Альфа-Банка или наличные.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    } else {
-                        debitAccounts.forEachIndexed { idx, acc ->
-                            DebitAccountSettingsRow(
-                                account = acc,
-                                onEdit = { onEditAccount(acc) },
-                                onToggleArchive = { onArchiveAccount(acc.id, true) }
-                            )
-                            if (idx < debitAccounts.lastIndex) {
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                    AnimatedVisibility(visible = debitExpanded) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (debitAccounts.isEmpty()) {
+                                Text(
+                                    text = "Собственные счета ещё не добавлены. Нажмите «+ Счёт», чтобы добавить карты Т-Банка, Сбера, Альфа-Банка или наличные.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            } else {
+                                debitAccounts.forEachIndexed { idx, acc ->
+                                    DebitAccountSettingsRow(
+                                        account = acc,
+                                        onEdit = { onEditAccount(acc) },
+                                        onToggleArchive = { onArchiveAccount(acc.id, true) }
+                                    )
+                                    if (idx < debitAccounts.lastIndex) {
+                                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                                    }
+                                }
                             }
                         }
                     }
@@ -230,6 +251,7 @@ fun AccountsSettingsScreen(
 
         // GROUP 2: Credit Card Accounts ("Кредитные карты", 1:1 synced with Carousel)
         item(key = "credit_accounts_list") {
+            val totalCreditDebt = creditAccounts.sumOf { creditStatusByAccountId[it.id]?.card?.currentDebtKopecks ?: (-it.balanceKopecks).coerceAtLeast(0L) }
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = MaterialTheme.colorScheme.surface,
@@ -243,7 +265,12 @@ fun AccountsSettingsScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { creditExpanded = !creditExpanded }
+                            .padding(vertical = 4.dp)
+                            .testTag("settings_credit_toggle"),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -264,45 +291,58 @@ fun AccountsSettingsScreen(
                                     style = MaterialTheme.typography.titleSmall
                                 )
                                 Text(
-                                    text = "Синхронизированы с «Каруселью»",
+                                    text = if (creditExpanded) "Синхронизированы с «Каруселью»" else "Долг: −${MoneyFormatter.formatCompactKopecks(totalCreditDebt)}",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = if (creditExpanded) MaterialTheme.colorScheme.onSurfaceVariant else financeColors.expense
                                 )
                             }
                         }
-                        TextButton(
-                            onClick = onAddCreditCard,
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                            modifier = Modifier.testTag("settings_add_credit_card_btn")
-                        ) {
-                            Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(15.dp))
-                            Spacer(Modifier.width(2.dp))
-                            Text("Кредитка", style = MaterialTheme.typography.labelMedium)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(
+                                onClick = onAddCreditCard,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                modifier = Modifier.testTag("settings_add_credit_card_btn")
+                            ) {
+                                Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(2.dp))
+                                Text("Кредитка", style = MaterialTheme.typography.labelMedium)
+                            }
+                            IconButton(onClick = { creditExpanded = !creditExpanded }) {
+                                Icon(
+                                    imageVector = if (creditExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                    contentDescription = if (creditExpanded) "Свернуть кредитные карты" else "Развернуть кредитные карты",
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
                         }
                     }
 
-                    if (creditAccounts.isEmpty()) {
-                        Text(
-                            text = "Кредитных карт пока нет. Добавьте кредитку здесь или в разделе «Карусель» — она автоматически появится в обоих местах.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    } else {
-                        creditAccounts.forEachIndexed { idx, acc ->
-                            val status = creditStatusByAccountId[acc.id]
-                            CreditAccountSettingsRow(
-                                account = acc,
-                                status = status,
-                                onEdit = {
-                                    if (status != null) {
-                                        onEditCreditCard(status.card)
-                                    } else {
-                                        onEditAccount(acc)
+                    AnimatedVisibility(visible = creditExpanded) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (creditAccounts.isEmpty()) {
+                                Text(
+                                    text = "Кредитных карт пока нет. Добавьте кредитку здесь или в разделе «Карусель» — она автоматически появится в обоих местах.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            } else {
+                                creditAccounts.forEachIndexed { idx, acc ->
+                                    val status = creditStatusByAccountId[acc.id]
+                                    CreditAccountSettingsRow(
+                                        account = acc,
+                                        status = status,
+                                        onEdit = {
+                                            if (status != null) {
+                                                onEditCreditCard(status.card)
+                                            } else {
+                                                onEditAccount(acc)
+                                            }
+                                        }
+                                    )
+                                    if (idx < creditAccounts.lastIndex) {
+                                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                                     }
                                 }
-                            )
-                            if (idx < creditAccounts.lastIndex) {
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                             }
                         }
                     }

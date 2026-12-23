@@ -718,6 +718,7 @@ private fun UpcomingEventBanner(
         com.example.domain.ScheduleEventType.DEPOSIT_MATURITY -> financeColors.income
         com.example.domain.ScheduleEventType.SAVINGS_PAYOUT -> financeColors.interestPayout
         com.example.domain.ScheduleEventType.SAVINGS_PROMO_END -> financeColors.promoEnd
+        com.example.domain.ScheduleEventType.SAVINGS_PLANNED_END -> MaterialTheme.colorScheme.primary
     }
     val bg = tint.copy(alpha = 0.1f)
 

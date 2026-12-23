@@ -103,6 +103,7 @@ fun DepositEditorSheet(
     var showStartDatePicker by remember { mutableStateOf(false) }
     var showEndDatePicker by remember { mutableStateOf(false) }
     var showPromoEndDatePicker by remember { mutableStateOf(false) }
+    var showPlannedEndDatePicker by remember { mutableStateOf(false) }
 
     var title by remember {
         mutableStateOf(
@@ -157,6 +158,14 @@ fun DepositEditorSheet(
                 ?: today.plusDays(60).formatNumeric()
         )
     }
+    var plannedEndDateText by remember {
+        mutableStateOf(
+            existingDeposit?.plannedEndEpochDay?.let { CalendarDate.fromEpochDay(it).formatNumeric() } ?: ""
+        )
+    }
+    var excludeFromLiquidityBuffer by remember {
+        mutableStateOf(existingDeposit?.excludeFromLiquidityBuffer ?: false)
+    }
 
     var note by remember { mutableStateOf(existingDeposit?.note ?: "") }
     var notify7Days by remember { mutableStateOf(existingDeposit?.notify7Days ?: true) }
@@ -173,11 +182,14 @@ fun DepositEditorSheet(
     val parsedPayoutDay = payoutDayText.toIntOrNull()?.takeIf { it in 1..31 }
     val parsedPromoRateBps = if (promoEnabled) MoneyFormatter.parseRateToBps(promoRateText) else null
     val parsedPromoEnd = if (promoEnabled) CalendarDate.parseNumeric(promoEndDateText) else null
+    val parsedPlannedEnd = if (plannedEndDateText.isBlank()) null else CalendarDate.parseNumeric(plannedEndDateText)
+    val plannedEndValid = plannedEndDateText.isBlank() || parsedPlannedEnd != null
 
     val isSavings = productType.isSavings
     val depositDatesValid = parsedStart != null && parsedEnd != null && parsedEnd > parsedStart
     val savingsFieldsValid = parsedStart != null &&
         parsedPayoutDay != null &&
+        plannedEndValid &&
         (!promoEnabled || (parsedPromoRateBps != null && parsedPromoRateBps > 0 && parsedPromoEnd != null))
 
     val previewDepositProfit = remember(isSavings, parsedPrincipal, parsedRateBps, parsedStart, parsedEnd, payoutMode) {
@@ -234,7 +246,9 @@ fun DepositEditorSheet(
                 payoutDay = parsedPayoutDay,
                 promoRateBps = if (promoEnabled) parsedPromoRateBps else null,
                 promoEndEpochDay = if (promoEnabled) parsedPromoEnd?.toEpochDay() else null,
-                capitalizationEnabled = capitalizationEnabled
+                capitalizationEnabled = capitalizationEnabled,
+                plannedEndEpochDay = parsedPlannedEnd?.toEpochDay(),
+                excludeFromLiquidityBuffer = excludeFromLiquidityBuffer
             )
             DepositCalculator.calculate(draft, today)
         } else {
@@ -819,6 +833,113 @@ fun DepositEditorSheet(
                         }
                     }
                 }
+
+                // Optional planned end / max hold date for savings accounts
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Плановая дата снятия / закрытия (необязательно)",
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                        Text(
+                            text = "Учитывается в графике событий, напоминаниях и водопаде ликвидности.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        OutlinedTextField(
+                            value = plannedEndDateText,
+                            onValueChange = { plannedEndDateText = it },
+                            label = { Text("Держать максимум до") },
+                            placeholder = { Text("ДД.ММ.ГГГГ") },
+                            singleLine = true,
+                            isError = !plannedEndValid,
+                            trailingIcon = {
+                                Row {
+                                    if (plannedEndDateText.isNotBlank()) {
+                                        IconButton(
+                                            onClick = { plannedEndDateText = "" },
+                                            modifier = Modifier.testTag("savings_planned_end_clear")
+                                        ) {
+                                            Icon(
+                                                Icons.Outlined.Close,
+                                                contentDescription = "Очистить плановую дату"
+                                            )
+                                        }
+                                    }
+                                    IconButton(
+                                        onClick = { showPlannedEndDatePicker = true },
+                                        modifier = Modifier.testTag("savings_planned_end_picker")
+                                    ) {
+                                        Icon(
+                                            Icons.Outlined.CalendarMonth,
+                                            contentDescription = "Выбрать плановую дату закрытия"
+                                        )
+                                    }
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("savings_planned_end_input")
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(listOf(1 to "1 мес.", 2 to "2 мес.", 3 to "3 мес.", 6 to "6 мес.")) { (months, label) ->
+                                FilterChip(
+                                    selected = false,
+                                    onClick = {
+                                        val base = parsedStart ?: today
+                                        plannedEndDateText = base.plusMonths(months).formatNumeric()
+                                    },
+                                    label = { Text(label) }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Manual toggle to protect high-rate savings from spendable liquidity buffer
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 10.dp)
+                        ) {
+                            Text(
+                                text = "Не учитывать в буфере ликвидности",
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            Text(
+                                text = "Например, социальный вклад или счёт под высокий % — не предлагать снимать на погашение кредиток.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = excludeFromLiquidityBuffer,
+                            onCheckedChange = { excludeFromLiquidityBuffer = it },
+                            modifier = Modifier.testTag("savings_exclude_buffer_switch")
+                        )
+                    }
+                }
             }
 
             // Key Date Reminders
@@ -916,7 +1037,9 @@ fun DepositEditorSheet(
                                     payoutDay = if (isSavings) (parsedPayoutDay ?: 31) else 31,
                                     promoRateBps = if (isSavings && promoEnabled) parsedPromoRateBps else null,
                                     promoEndEpochDay = if (isSavings && promoEnabled) parsedPromoEnd?.toEpochDay() else null,
-                                    capitalizationEnabled = if (isSavings) capitalizationEnabled else (payoutMode == DepositPayoutMode.MONTHLY_CAPITALIZATION)
+                                    capitalizationEnabled = if (isSavings) capitalizationEnabled else (payoutMode == DepositPayoutMode.MONTHLY_CAPITALIZATION),
+                                    plannedEndEpochDay = if (isSavings) parsedPlannedEnd?.toEpochDay() else null,
+                                    excludeFromLiquidityBuffer = if (isSavings) excludeFromLiquidityBuffer else false
                                 )
                             )
                         }
@@ -983,6 +1106,17 @@ fun DepositEditorSheet(
             onDateSelected = { picked ->
                 promoEndDateText = picked.formatNumeric()
                 showPromoEndDatePicker = false
+            }
+        )
+    }
+
+    if (showPlannedEndDatePicker) {
+        FinnaceDatePickerDialog(
+            initialDate = parsedPlannedEnd ?: (parsedStart ?: today).plusMonths(2),
+            onDismiss = { showPlannedEndDatePicker = false },
+            onDateSelected = { picked ->
+                plannedEndDateText = picked.formatNumeric()
+                showPlannedEndDatePicker = false
             }
         )
     }

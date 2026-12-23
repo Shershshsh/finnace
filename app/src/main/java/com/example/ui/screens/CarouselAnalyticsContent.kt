@@ -26,6 +26,7 @@ import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Savings
+import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.WaterDrop
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
@@ -51,6 +52,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.domain.CarouselAnalyticsSnapshot
 import com.example.domain.CashReleaseBucket
+import com.example.domain.DepositProductType
 import com.example.domain.LiquidityWaterfallStep
 import com.example.domain.MoneyFormatter
 import com.example.domain.UpcomingFundRelease
@@ -201,18 +203,74 @@ private fun LiquidityBufferCard(snapshot: CarouselAnalyticsSnapshot) {
                         verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         Text(
-                            text = "Есть на ежедн. %",
+                            text = "Доступно сейчас",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Text(
-                            text = MoneyFormatter.formatKopecks(snapshot.dailySavingsBalanceKopecks),
+                            text = MoneyFormatter.formatKopecks(snapshot.startingLiquidLiquidityKopecks),
                             style = MoneyTextStyles.medium,
                             color = financeColors.interestPayout,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.testTag("carousel_current_daily_value")
                         )
+                        if (snapshot.availableNowMinBalanceKopecks > 0L) {
+                            Text(
+                                text = "в т.ч. ${MoneyFormatter.formatCompactKopecks(snapshot.availableNowMinBalanceKopecks)} с мин. ост.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (snapshot.protectedAccounts.isNotEmpty()) {
+                val protectedSum = snapshot.protectedAccounts.sumOf { it.balanceKopecks }
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = financeColors.warning.copy(alpha = 0.11f),
+                    border = BorderStroke(1.dp, financeColors.warning.copy(alpha = 0.35f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("carousel_protected_accounts_notice")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Shield,
+                                contentDescription = null,
+                                tint = financeColors.warning,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "Не учтено в буфере: ${MoneyFormatter.formatKopecks(protectedSum)}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        snapshot.protectedAccounts.forEach { acc ->
+                            val reason = when {
+                                acc.isAutoProtected && acc.isManualProtected -> "высокий % + вручную"
+                                acc.isAutoProtected && acc.baselineRateBps != null ->
+                                    "невыгодно снимать (выше ср. ${MoneyFormatter.formatRateBps(acc.baselineRateBps)})"
+                                else -> "исключён вручную"
+                            }
+                            Text(
+                                text = "• ${acc.bankName} · ${acc.title} (${MoneyFormatter.formatRateBps(acc.rateBps)}): ${MoneyFormatter.formatCompactKopecks(acc.balanceKopecks)} — $reason",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
             }
@@ -225,10 +283,10 @@ private fun LiquidityBufferCard(snapshot: CarouselAnalyticsSnapshot) {
                     "Свободно к переложению на вклад под более высокий %: ${MoneyFormatter.formatKopecks(snapshot.surplusAmountKopecks)}"
                 }
                 snapshot.requiredDailyLiquidityKopecks == 0L -> {
-                    "Ближайшие погашения полностью перекрываются закрытием вкладов"
+                    "Ближайшие погашения полностью перекрываются закрытием вкладов и окнами снятия"
                 }
                 else -> {
-                    "Текущего остатка на ежедневном % хватает на все ближайшие платежи"
+                    "Текущего буфера хватает на все ближайшие платежи"
                 }
             }
 
@@ -272,12 +330,12 @@ private fun LiquidityBufferCard(snapshot: CarouselAnalyticsSnapshot) {
                 AnimatedVisibility(visible = showWaterfall) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-                        snapshot.waterfallSteps.take(16).forEach { step ->
+                        snapshot.waterfallSteps.take(20).forEach { step ->
                             WaterfallStepRow(step = step)
                         }
-                        if (snapshot.waterfallSteps.size > 16) {
+                        if (snapshot.waterfallSteps.size > 20) {
                             Text(
-                                text = "Показаны первые 16 из ${snapshot.waterfallSteps.size} шагов",
+                                text = "Показаны первые 20 из ${snapshot.waterfallSteps.size} шагов",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -294,12 +352,18 @@ private fun WaterfallStepRow(step: LiquidityWaterfallStep) {
     val financeColors = LocalFinanceColors.current
     val kindColor = when (step.kind) {
         WaterfallEventKind.DEPOSIT_MATURITY -> financeColors.income
+        WaterfallEventKind.MIN_BALANCE_RELEASE -> financeColors.promoEnd
+        WaterfallEventKind.SAVINGS_PLANNED_END -> MaterialTheme.colorScheme.primary
         WaterfallEventKind.SAVINGS_PAYOUT -> financeColors.interestPayout
         WaterfallEventKind.CREDIT_MIN_PAYMENT -> financeColors.warning
         WaterfallEventKind.CREDIT_GRACE_END -> financeColors.expense
     }
     val deltaColor = if (step.deltaKopecks >= 0L) {
-        if (step.kind == WaterfallEventKind.SAVINGS_PAYOUT) financeColors.interestPayout else financeColors.income
+        when (step.kind) {
+            WaterfallEventKind.SAVINGS_PAYOUT -> financeColors.interestPayout
+            WaterfallEventKind.MIN_BALANCE_RELEASE -> financeColors.promoEnd
+            else -> financeColors.income
+        }
     } else {
         financeColors.expense
     }
@@ -383,7 +447,7 @@ private fun ProfitAndYieldCard(snapshot: CarouselAnalyticsSnapshot) {
                         modifier = Modifier.size(18.dp)
                     )
                     Text(
-                        text = "Ожидаемая прибыль",
+                        text = "Прибыль карусели",
                         style = MaterialTheme.typography.titleSmall
                     )
                 }
@@ -393,10 +457,12 @@ private fun ProfitAndYieldCard(snapshot: CarouselAnalyticsSnapshot) {
                         color = MaterialTheme.colorScheme.primaryContainer
                     ) {
                         Text(
-                            text = "Ср. ${MoneyFormatter.formatRateBps(snapshot.weightedAverageRateBps)}",
+                            text = "Ср. взвеш. ${MoneyFormatter.formatRateBps(snapshot.weightedAverageRateBps)}",
                             style = MoneyTextStyles.caption,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            modifier = Modifier
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                                .testTag("carousel_weighted_rate_badge")
                         )
                     }
                 }
@@ -464,8 +530,8 @@ private fun ProfitAndYieldCard(snapshot: CarouselAnalyticsSnapshot) {
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 CompactStatColumn(
-                    label = "В работе",
-                    value = MoneyFormatter.formatCompactKopecks(snapshot.totalWorkingCapitalKopecks),
+                    label = "В карусели",
+                    value = MoneyFormatter.formatCompactKopecks(snapshot.carouselCapitalKopecks),
                     valueColor = MaterialTheme.colorScheme.onSurface
                 )
                 CompactStatColumn(
@@ -474,9 +540,9 @@ private fun ProfitAndYieldCard(snapshot: CarouselAnalyticsSnapshot) {
                     valueColor = if (snapshot.totalCreditDebtKopecks > 0L) financeColors.expense else MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 CompactStatColumn(
-                    label = "Сальдо карусели",
-                    value = MoneyFormatter.formatCompactKopecks(snapshot.netCarouselPositionKopecks, showSign = true),
-                    valueColor = if (snapshot.netCarouselPositionKopecks >= 0L) financeColors.income else financeColors.expense,
+                    label = "Свои сверх долга",
+                    value = MoneyFormatter.formatCompactKopecks(snapshot.ownCapitalKopecks),
+                    valueColor = if (snapshot.ownCapitalKopecks > 0L) financeColors.income else MaterialTheme.colorScheme.onSurfaceVariant,
                     alignEnd = true
                 )
             }
@@ -487,12 +553,13 @@ private fun ProfitAndYieldCard(snapshot: CarouselAnalyticsSnapshot) {
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(10.dp))
                         .clickable { showBreakdown = !showBreakdown }
-                        .padding(horizontal = 4.dp, vertical = 8.dp),
+                        .padding(horizontal = 4.dp, vertical = 8.dp)
+                        .testTag("carousel_breakdown_toggle"),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Структура вложений",
+                        text = "Структура и ставки по долям",
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.primary
                     )
@@ -505,27 +572,29 @@ private fun ProfitAndYieldCard(snapshot: CarouselAnalyticsSnapshot) {
                 }
 
                 AnimatedVisibility(visible = showBreakdown) {
-                    val total = snapshot.totalWorkingCapitalKopecks.coerceAtLeast(1L).toFloat()
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-                        CapitalShareRow(
-                            label = "Вклады (${snapshot.activeFixedDepositCount})",
-                            amountKopecks = snapshot.fixedDepositsTotalKopecks,
-                            fraction = snapshot.fixedDepositsTotalKopecks / total,
-                            color = financeColors.income
-                        )
-                        CapitalShareRow(
-                            label = "Ежедневный % (${snapshot.activeDailySavingsCount})",
-                            amountKopecks = snapshot.dailySavingsBalanceKopecks,
-                            fraction = snapshot.dailySavingsBalanceKopecks / total,
-                            color = financeColors.interestPayout
-                        )
-                        CapitalShareRow(
-                            label = "Мин. остаток (${snapshot.activeMinBalanceSavingsCount})",
-                            amountKopecks = snapshot.minBalanceSavingsTotalKopecks,
-                            fraction = snapshot.minBalanceSavingsTotalKopecks / total,
-                            color = financeColors.promoEnd
-                        )
+                        snapshot.bucketSummaries.forEach { bucket ->
+                            val color = when (bucket.productType) {
+                                DepositProductType.DEPOSIT -> financeColors.income
+                                DepositProductType.SAVINGS_DAILY -> financeColors.interestPayout
+                                DepositProductType.SAVINGS_MIN_BALANCE -> financeColors.promoEnd
+                            }
+                            CapitalShareRow(
+                                label = "${bucket.labelRu} (${bucket.count}) · ср. ${MoneyFormatter.formatRateBps(bucket.weightedRateBps)}",
+                                amountKopecks = bucket.amountKopecks,
+                                sharePercent = bucket.sharePercent,
+                                color = color
+                            )
+                        }
+                        if (snapshot.ownCapitalKopecks > 0L && snapshot.totalPortfolioAvgMonthProfitKopecks > 0L) {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                            Text(
+                                text = "Справочно — весь портфель (включая свои ${MoneyFormatter.formatCompactKopecks(snapshot.ownCapitalKopecks)}): +${MoneyFormatter.formatKopecks(snapshot.totalPortfolioAvgMonthProfitKopecks)}/мес (за тек. мес.: +${MoneyFormatter.formatKopecks(snapshot.totalPortfolioMonthProfitKopecks)})",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
             }
@@ -537,7 +606,7 @@ private fun ProfitAndYieldCard(snapshot: CarouselAnalyticsSnapshot) {
 private fun CapitalShareRow(
     label: String,
     amountKopecks: Long,
-    fraction: Float,
+    sharePercent: Int,
     color: Color
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -545,15 +614,22 @@ private fun CapitalShareRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text(label, style = MaterialTheme.typography.labelMedium)
             Text(
-                text = "${MoneyFormatter.formatKopecks(amountKopecks)} (${(fraction * 100).toInt()}%)",
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = "${MoneyFormatter.formatCompactKopecks(amountKopecks)} ($sharePercent%)",
                 style = MoneyTextStyles.caption,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
         LinearProgressIndicator(
-            progress = { fraction.coerceIn(0f, 1f) },
+            progress = { (sharePercent / 100f).coerceIn(0f, 1f) },
             modifier = Modifier
                 .fillMaxWidth()
                 .height(4.dp)
@@ -684,7 +760,7 @@ private fun CashReleaseHorizonCard(
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         visibleReleases.forEach { rel ->
                             val badgeColor = if (rel.isSavingsPayout) financeColors.interestPayout else financeColors.income
-                            val badgeText = if (rel.isSavingsPayout) "Проценты" else "Закрытие"
+                            val badgeText = if (rel.isSavingsPayout) "Проценты" else "Освобождение"
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -771,16 +847,28 @@ private fun CreditHealthCompactCard(
                     )
                     Text("Нагрузка и покрытие", style = MaterialTheme.typography.titleSmall)
                 }
-                val covColor = if (snapshot.debtCoveragePercent >= 100) financeColors.income else financeColors.warning
+                val hasDebt = snapshot.totalCreditDebtKopecks > 0L
+                val covColor = when {
+                    !hasDebt -> financeColors.income
+                    snapshot.debtCoveragePercent >= 100 -> financeColors.income
+                    else -> financeColors.warning
+                }
+                val covLabel = if (!hasDebt) {
+                    "Нет долга"
+                } else {
+                    "Покрытие ${snapshot.debtCoveragePercent}%"
+                }
                 Surface(
                     shape = RoundedCornerShape(8.dp),
                     color = covColor.copy(alpha = 0.14f)
                 ) {
                     Text(
-                        text = "Покрытие ${snapshot.debtCoveragePercent}%",
+                        text = covLabel,
                         style = MaterialTheme.typography.labelSmall,
                         color = covColor,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        modifier = Modifier
+                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                            .testTag("carousel_debt_coverage_badge")
                     )
                 }
             }
@@ -813,6 +901,14 @@ private fun CreditHealthCompactCard(
                         strokeCap = StrokeCap.Round
                     )
                 }
+            }
+
+            if (snapshot.ownCapitalKopecks > 0L) {
+                Text(
+                    text = "Покрытие ограничено 100% от долга: свои ${MoneyFormatter.formatCompactKopecks(snapshot.ownCapitalKopecks)} не раздувают карусель.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
 
             Row(

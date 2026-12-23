@@ -79,6 +79,7 @@ import com.example.domain.GraceMode
 import com.example.domain.GraceUrgency
 import com.example.domain.MoneyFormatter
 import com.example.domain.PaymentScheduleEvent
+import com.example.domain.ProtectedSavingsAccount
 import com.example.domain.ScheduleEventType
 import com.example.telemetry.AppTelemetry
 import com.example.ui.BalanceUiState
@@ -154,7 +155,7 @@ fun CarouselScreen(
                 it.type == ScheduleEventType.CREDIT_GRACE_END || it.type == ScheduleEventType.CREDIT_MIN_PAYMENT
             }
             ScheduleFilter.MATURITY -> uiState.scheduleEvents.filter {
-                it.type == ScheduleEventType.DEPOSIT_MATURITY
+                it.type == ScheduleEventType.DEPOSIT_MATURITY || it.type == ScheduleEventType.SAVINGS_PLANNED_END
             }
             ScheduleFilter.PAYOUTS -> uiState.scheduleEvents.filter {
                 it.type == ScheduleEventType.SAVINGS_PAYOUT || it.type == ScheduleEventType.SAVINGS_PROMO_END
@@ -394,6 +395,7 @@ fun CarouselScreen(
                     DepositSummaryCard(
                         totalPrincipalKopecks = uiState.totalDepositsKopecks,
                         projectedProfitKopecks = uiState.projectedDepositProfitKopecks,
+                        weightedAverageRateBps = carouselAnalytics?.weightedAverageRateBps ?: 0,
                         activeCount = uiState.deposits.count { !it.deposit.isClosed }
                     )
                 }
@@ -415,8 +417,10 @@ fun CarouselScreen(
                 } else {
                     items(uiState.deposits, key = { "dep_${it.deposit.id}" }) { calc ->
                         val isExpanded = calc.deposit.id in expandedDepositIds
+                        val protectedInfo = carouselAnalytics?.protectedAccounts?.firstOrNull { it.depositId == calc.deposit.id }
                         DepositCarouselItem(
                             calc = calc,
+                            protectedAccount = protectedInfo,
                             expanded = isExpanded,
                             onToggleExpand = {
                                 expandedDepositIds = if (isExpanded) {
@@ -989,10 +993,12 @@ private fun ScheduleEventCard(
         ScheduleEventType.DEPOSIT_MATURITY -> financeColors.income
         ScheduleEventType.SAVINGS_PAYOUT -> financeColors.interestPayout
         ScheduleEventType.SAVINGS_PROMO_END -> financeColors.promoEnd
+        ScheduleEventType.SAVINGS_PLANNED_END -> MaterialTheme.colorScheme.primary
     }
     val amountPrefix = when (event.type) {
         ScheduleEventType.DEPOSIT_MATURITY,
-        ScheduleEventType.SAVINGS_PAYOUT -> "+"
+        ScheduleEventType.SAVINGS_PAYOUT,
+        ScheduleEventType.SAVINGS_PLANNED_END -> "+"
         ScheduleEventType.CREDIT_GRACE_END,
         ScheduleEventType.CREDIT_MIN_PAYMENT -> "−"
         ScheduleEventType.SAVINGS_PROMO_END -> ""
@@ -1000,6 +1006,7 @@ private fun ScheduleEventCard(
     val amountColor = when (event.type) {
         ScheduleEventType.DEPOSIT_MATURITY -> financeColors.income
         ScheduleEventType.SAVINGS_PAYOUT -> financeColors.interestPayout
+        ScheduleEventType.SAVINGS_PLANNED_END -> MaterialTheme.colorScheme.primary
         ScheduleEventType.CREDIT_GRACE_END -> financeColors.expense
         else -> MaterialTheme.colorScheme.onSurface
     }
@@ -1097,6 +1104,7 @@ private fun ScheduleEventCard(
 private fun DepositSummaryCard(
     totalPrincipalKopecks: Long,
     projectedProfitKopecks: Long,
+    weightedAverageRateBps: Int,
     activeCount: Int
 ) {
     val financeColors = LocalFinanceColors.current
@@ -1124,6 +1132,13 @@ private fun DepositSummaryCard(
                     style = MoneyTextStyles.medium,
                     color = MaterialTheme.colorScheme.onSurface
                 )
+                if (weightedAverageRateBps > 0) {
+                    Text(
+                        text = "Ср. взвеш. ставка: ${MoneyFormatter.formatRateBps(weightedAverageRateBps)}",
+                        style = MoneyTextStyles.caption,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
             }
             Column(horizontalAlignment = Alignment.End) {
                 Text(
@@ -1144,6 +1159,7 @@ private fun DepositSummaryCard(
 @Composable
 private fun DepositCarouselItem(
     calc: DepositCalculation,
+    protectedAccount: ProtectedSavingsAccount? = null,
     expanded: Boolean,
     onToggleExpand: () -> Unit,
     onEdit: () -> Unit,
@@ -1287,6 +1303,37 @@ private fun DepositCarouselItem(
                         style = MaterialTheme.typography.labelSmall,
                         color = if (calc.daysRemaining <= 7 && !deposit.isClosed) financeColors.warning else MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    if (isSavings && !deposit.isClosed) {
+                        val badges = buildList {
+                            if (calc.productType == DepositProductType.SAVINGS_MIN_BALANCE &&
+                                calc.safeWithdrawalWindowStart != null &&
+                                calc.safeWithdrawalWindowEnd != null
+                            ) {
+                                val prefix = if (calc.isInSafeWithdrawalWindow) "Окно снятия сейчас" else "Окно снятия"
+                                add("$prefix: ${calc.safeWithdrawalWindowStart.formatShortRu()}–${calc.safeWithdrawalWindowEnd.formatShortRu()}")
+                            }
+                            calc.plannedEndDate?.let { add("План до ${it.formatShortRu()}") }
+                            if (protectedAccount != null) {
+                                add(
+                                    if (protectedAccount.isAutoProtected) "Высокий % · не буфер"
+                                    else "Не в буфере"
+                                )
+                            }
+                        }
+                        if (badges.isNotEmpty()) {
+                            Text(
+                                text = badges.joinToString(" · "),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = when {
+                                    protectedAccount != null -> financeColors.warning
+                                    calc.isInSafeWithdrawalWindow -> financeColors.income
+                                    else -> MaterialTheme.colorScheme.primary
+                                },
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                 }
                 Column(horizontalAlignment = Alignment.End) {
                     Text(

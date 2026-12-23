@@ -74,10 +74,17 @@ data class DepositCalculation(
     val accruedSoFarKopecks: Long = 0L,
     val minBalanceInPeriodKopecks: Long? = null,
     val nextPeriodProjectedProfitKopecks: Long? = null,
-    val movements: List<SavingsMovementEntity> = emptyList()
+    val movements: List<SavingsMovementEntity> = emptyList(),
+    val plannedEndDate: CalendarDate? = null,
+    val daysToPlannedEnd: Int? = null,
+    val safeWithdrawalWindowStart: CalendarDate? = null,
+    val safeWithdrawalWindowEnd: CalendarDate? = null,
+    val isInSafeWithdrawalWindow: Boolean = false
 )
 
 object DepositCalculator {
+
+    const val MIN_BALANCE_SAFE_WINDOW_DAYS = 3
 
     private val MC = MathContext(12, RoundingMode.HALF_UP)
 
@@ -163,6 +170,29 @@ object DepositCalculator {
             deposit.annualRateBps
         }
         val daysToPromoEnd = promoEndDate?.let { today.daysUntil(it) }
+        val plannedEndDate = deposit.plannedEndEpochDay?.let { CalendarDate.fromEpochDay(it) }
+        val daysToPlannedEnd = plannedEndDate?.let { today.daysUntil(it) }
+
+        val safeWindowStart: CalendarDate?
+        val safeWindowEnd: CalendarDate?
+        val isInSafeWindow: Boolean
+        if (productType == DepositProductType.SAVINGS_MIN_BALANCE) {
+            val currentWindowStart = periodStart
+            val currentWindowEnd = periodStart.plusDays(MIN_BALANCE_SAFE_WINDOW_DAYS)
+            if (today in currentWindowStart..currentWindowEnd) {
+                safeWindowStart = currentWindowStart
+                safeWindowEnd = currentWindowEnd
+                isInSafeWindow = true
+            } else {
+                safeWindowStart = periodEndExclusive
+                safeWindowEnd = periodEndExclusive.plusDays(MIN_BALANCE_SAFE_WINDOW_DAYS)
+                isInSafeWindow = false
+            }
+        } else {
+            safeWindowStart = null
+            safeWindowEnd = null
+            isInSafeWindow = false
+        }
 
         val sortedMovements = movements.sortedWith(
             compareByDescending<SavingsMovementEntity> { it.epochDay }.thenByDescending { it.id }
@@ -264,7 +294,12 @@ object DepositCalculator {
             accruedSoFarKopecks = accruedSoFar,
             minBalanceInPeriodKopecks = minBalanceInPeriod,
             nextPeriodProjectedProfitKopecks = nextPeriodProjected,
-            movements = sortedMovements
+            movements = sortedMovements,
+            plannedEndDate = plannedEndDate,
+            daysToPlannedEnd = daysToPlannedEnd,
+            safeWithdrawalWindowStart = safeWindowStart,
+            safeWithdrawalWindowEnd = safeWindowEnd,
+            isInSafeWithdrawalWindow = isInSafeWindow
         )
     }
 

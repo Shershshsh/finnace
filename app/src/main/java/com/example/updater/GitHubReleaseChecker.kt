@@ -16,7 +16,9 @@ data class GitHubReleaseInfo(
     val apkFileName: String?,
     val apkSizeBytes: Long,
     val releasePageUrl: String,
-    val publishedAt: String
+    val publishedAt: String,
+    val releaseCertSha256: String? = null,
+    val signingVariant: String? = null
 )
 
 sealed interface AppUpdateState {
@@ -38,7 +40,9 @@ sealed interface AppUpdateState {
         val isDirectApk: Boolean,
         val apkSizeBytes: Long,
         val releasePageUrl: String,
-        val publishedAt: String
+        val publishedAt: String,
+        val releaseCertSha256: String? = null,
+        val signingVariant: String? = null
     ) : AppUpdateState
 
     data class Downloading(
@@ -68,7 +72,9 @@ sealed interface AppUpdateState {
         val update: UpdateAvailable,
         val installedFingerprintShort: String,
         val apkFingerprintShort: String,
-        val apkFilePath: String
+        val apkFilePath: String? = null,
+        val releaseSigningVariant: String? = update.signingVariant,
+        val isPreDownloadCheck: Boolean = false
     ) : AppUpdateState
 
     data class VersionDowngrade(
@@ -179,7 +185,9 @@ object GitHubReleaseChecker {
                     isDirectApk = release.apkDownloadUrl != null,
                     apkSizeBytes = release.apkSizeBytes,
                     releasePageUrl = release.releasePageUrl,
-                    publishedAt = release.publishedAt
+                    publishedAt = release.publishedAt,
+                    releaseCertSha256 = release.releaseCertSha256,
+                    signingVariant = release.signingVariant
                 )
             } else {
                 AppTelemetry.logEvent(
@@ -242,6 +250,9 @@ object GitHubReleaseChecker {
             }
         }
 
+        val releaseCertSha256 = extractReleaseSha256(body)
+        val signingVariant = extractSigningVariant(body, bestApkName)
+
         GitHubReleaseInfo(
             tagName = tag,
             releaseName = name,
@@ -250,9 +261,34 @@ object GitHubReleaseChecker {
             apkFileName = bestApkName,
             apkSizeBytes = bestApkSize,
             releasePageUrl = htmlUrl,
-            publishedAt = publishedAt
+            publishedAt = publishedAt,
+            releaseCertSha256 = releaseCertSha256,
+            signingVariant = signingVariant
         )
     }.getOrNull()
+
+    private val COLON_SHA256_REGEX = Regex("""([0-9A-Fa-f]{2}:){31}[0-9A-Fa-f]{2}""")
+    private val HEX_SHA256_NEAR_LABEL_REGEX = Regex("""(?iu)sha-?256[^0-9A-Fa-f]{0,20}([0-9A-Fa-f]{64})""")
+    private val SIGNING_VARIANT_REGEX = Regex("""(?iu)(?:тип подписи|подпись)[^`\n]{0,30}`(release|debug)`""")
+
+    internal fun extractReleaseSha256(releaseNotes: String): String? {
+        if (releaseNotes.isBlank()) return null
+        val colonMatch = COLON_SHA256_REGEX.find(releaseNotes)?.value
+        if (colonMatch != null) {
+            return InAppApkUpdater.normalizeSha256(colonMatch)
+        }
+        val hexMatch = HEX_SHA256_NEAR_LABEL_REGEX.find(releaseNotes)?.groupValues?.getOrNull(1)
+        return InAppApkUpdater.normalizeSha256(hexMatch)
+    }
+
+    internal fun extractSigningVariant(releaseNotes: String, apkFileName: String? = null): String? {
+        val fromNotes = SIGNING_VARIANT_REGEX.find(releaseNotes)?.groupValues?.getOrNull(1)?.lowercase()
+        if (fromNotes == "release" || fromNotes == "debug") return fromNotes
+        if (apkFileName != null && apkFileName.contains("release", ignoreCase = true)) {
+            return "release"
+        }
+        return null
+    }
 
     fun normalizeVersionString(raw: String): String {
         return raw.trim().removePrefix("v").removePrefix("V").substringBefore("-").substringBefore("+")

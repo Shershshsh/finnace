@@ -85,14 +85,14 @@
 ```
 
 ### Выпуск нового бесшовного обновления через GitHub
-1. Запушьте проект в ваш GitHub-репозиторий (добавьте секрет `APPMETRICA_API_KEY` в GitHub Secrets).
-2. Создайте и отправьте релизный тег:
+1. Один раз настройте постоянный release-ключ в **GitHub → Settings → Secrets and variables → Actions** (`RELEASE_KEYSTORE_BASE64`, `STORE_PASSWORD`, `KEY_PASSWORD`, а при необходимости `APPMETRICA_API_KEY`) — пошаговые команды для Linux/macOS/Windows есть в **[docs/UPDATES_AND_MIGRATIONS.md](docs/UPDATES_AND_MIGRATIONS.md)**.
+2. Запушьте изменения в `main`/`master` или отправьте тег:
    ```bash
    git tag v1.2.0
    git push origin v1.2.0
    ```
    *(либо запустите workflow вручную во вкладке **Actions → Android Build & Seamless Release APK → Run workflow**)*.
-3. GitHub Actions прогонит тесты, соберёт APK с тем же сертификатом подписи и опубликует его в **GitHub Releases**.
-4. В приложении **finnace** откройте **Счета и настройки → Проверить обновления → Скачать APK** — обновление установится поверх текущей версии без потери данных.
+3. GitHub Actions прогонит тесты, соберёт `release`-APK постоянным ключом, проверит неизменность SHA-256 подписи через `apksigner` и опубликует релиз в **GitHub Releases**.
+4. В приложении **finnace** откройте **Счета и настройки → Проверить обновления → Обновить сейчас** — обновление установится поверх текущей версии без потери данных.
 
-Подробные инструкции по миграциям, ключам подписи и восстановлению данных читайте в **[docs/UPDATES_AND_MIGRATIONS.md](docs/UPDATES_AND_MIGRATIONS.md)**.
+Подробные инструкции по миграциям, настройке постоянного ключа подписи и восстановлению данных читайте в **[docs/UPDATES_AND_MIGRATIONS.md](docs/UPDATES_AND_MIGRATIONS.md)**.

@@ -2,9 +2,11 @@ package com.example
 
 import android.content.pm.PackageInstaller
 import com.example.updater.ApkCompatibilityResult
+import com.example.updater.GitHubReleaseChecker
 import com.example.updater.InAppApkUpdater
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -77,6 +79,71 @@ class InAppApkUpdaterRobolectricTest {
             archiveCertDigests = setOf(certA)
         )
         assertTrue(wrongPkg is ApkCompatibilityResult.WrongPackage)
+    }
+
+    @Test
+    fun `normalizeSha256 and evaluatePreDownloadSignature catch mismatched release keys before download`() {
+        val fullCertA = "64:FF:12:34:56:78:9A:BC:DE:F0:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66"
+        val fullCertBNoColons = "e286123456789abcdef0112233445566778899aabbccddeeff00112233445566"
+        val expectedCertB = "E2:86:12:34:56:78:9A:BC:DE:F0:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66"
+
+        assertEquals(expectedCertB, InAppApkUpdater.normalizeSha256(fullCertBNoColons))
+        assertNull(InAppApkUpdater.normalizeSha256("short"))
+
+        val match = InAppApkUpdater.evaluatePreDownloadSignature(
+            installedCertDigests = setOf(fullCertA),
+            releaseCertSha256 = fullCertA.lowercase()
+        )
+        assertTrue(match is ApkCompatibilityResult.Compatible)
+
+        val mismatch = InAppApkUpdater.evaluatePreDownloadSignature(
+            installedCertDigests = setOf(fullCertA),
+            releaseCertSha256 = fullCertBNoColons
+        )
+        assertTrue(mismatch is ApkCompatibilityResult.SignatureMismatch)
+        mismatch as ApkCompatibilityResult.SignatureMismatch
+        assertEquals("64:FF:12:34…", mismatch.installedFingerprintShort)
+        assertEquals("E2:86:12:34…", mismatch.apkFingerprintShort)
+
+        assertNull(
+            InAppApkUpdater.evaluatePreDownloadSignature(
+                installedCertDigests = setOf(fullCertA),
+                releaseCertSha256 = null
+            )
+        )
+    }
+
+    @Test
+    fun `parseReleaseJson extracts SHA-256 fingerprint and signing variant from release notes`() {
+        val sha = "E2:86:12:34:56:78:9A:BC:DE:F0:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66"
+        val json = """
+            {
+              "tag_name": "v1.2.0",
+              "name": "finnace v1.2.0",
+              "body": "- **Версия**: `1.2.0`\n- **Тип подписи**: `release`\n- **Отпечаток SHA-256**: `$sha`",
+              "html_url": "https://github.com/user/finnace/releases/tag/v1.2.0",
+              "published_at": "2026-12-23T10:00:00Z",
+              "assets": [
+                {
+                  "name": "finnace-v1.2.0-release.apk",
+                  "browser_download_url": "https://github.com/user/finnace/releases/download/v1.2.0/finnace-v1.2.0-release.apk",
+                  "size": 18500000
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val parsed = GitHubReleaseChecker.parseReleaseJson(json)
+        assertTrue(parsed != null)
+        parsed!!
+        assertEquals(sha, parsed.releaseCertSha256)
+        assertEquals("release", parsed.signingVariant)
+
+        assertEquals(
+            "debug",
+            GitHubReleaseChecker.extractSigningVariant("- **Тип подписи**: `debug`", "finnace-v1.1.9.apk")
+        )
+        assertNull(GitHubReleaseChecker.extractReleaseSha256("Обычный релиз без SHA"))
     }
 
     @Test

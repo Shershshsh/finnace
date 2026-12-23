@@ -187,7 +187,10 @@ private fun BalanceAppShell(
     LaunchedEffect(Unit) {
         AppTelemetry.updateEnvironment(mapOf("active_tab" to currentTab.route))
         InAppApkUpdater.cleanupCachedUpdates(context)
-        viewModel.checkForUpdates(silent = true)
+        viewModel.checkForUpdates(
+            silent = true,
+            installedCertDigests = InAppApkUpdater.getInstalledSigningSha256Digests(context)
+        )
         launch {
             InAppApkUpdater.installEvents.collect { event ->
                 if (event is InstallStatusEvent.PendingUserAction) {
@@ -482,7 +485,12 @@ private fun BalanceAppShell(
                                     }
                                 },
                                 updateState = updateState,
-                                onCheckForUpdates = { viewModel.checkForUpdates(silent = false) },
+                                onCheckForUpdates = {
+                                    viewModel.checkForUpdates(
+                                        silent = false,
+                                        installedCertDigests = InAppApkUpdater.getInstalledSigningSha256Digests(context)
+                                    )
+                                },
                                 onStartInAppUpdate = { update -> viewModel.startInAppUpdate(context, update) },
                                 onCancelInAppUpdate = viewModel::cancelInAppUpdate,
                                 onSaveGithubRepo = viewModel::saveGithubRepo,

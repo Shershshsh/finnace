@@ -411,9 +411,18 @@ private fun UpdateStatePanel(
                                 style = MaterialTheme.typography.titleSmall,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer
                             )
-                            if (updateState.apkSizeBytes > 0L) {
+                            val metaParts = buildList {
+                                if (updateState.apkSizeBytes > 0L) {
+                                    add(InAppApkUpdater.formatBytesRu(updateState.apkSizeBytes))
+                                }
+                                when (updateState.signingVariant) {
+                                    "release" -> add("постоянный release-ключ")
+                                    "debug" -> add("debug-подпись")
+                                }
+                            }
+                            if (metaParts.isNotEmpty()) {
                                 Text(
-                                    text = "Размер: ${InAppApkUpdater.formatBytesRu(updateState.apkSizeBytes)}",
+                                    text = metaParts.joinToString(" • "),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -583,6 +592,12 @@ private fun UpdateStatePanel(
             }
         }
         is AppUpdateState.SignatureMismatch -> {
+            val isLegacyDebugRelease = updateState.releaseSigningVariant == "debug"
+            val releaseKeyLabel = when (updateState.releaseSigningVariant) {
+                "release" -> "постоянный release-ключ"
+                "debug" -> "debug-ключ"
+                else -> "ключ релиза"
+            }
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
@@ -610,24 +625,57 @@ private fun UpdateStatePanel(
                             color = MaterialTheme.colorScheme.onErrorContainer
                         )
                     }
-                    Text(
-                        text = "Сейчас на телефоне стоит сборка с ключом ${updateState.installedFingerprintShort}, а в GitHub Releases — ключ ${updateState.apkFingerprintShort}. Так бывает 1 раз при переходе со сборки из AI Studio на релизы из GitHub.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = "Как перейти без потери данных (1 раз):\n" +
-                            "1. Сохраните JSON-копию кнопкой ниже.\n" +
-                            "2. Удалите текущее приложение finnace.\n" +
-                            "3. Установите APK из GitHub и восстановите копию.\n" +
-                            "После этого все будущие обновления будут ставиться поверх в 1 нажатие прямо внутри приложения!",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.7f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "На телефоне: ${updateState.installedFingerprintShort}",
+                                style = MoneyTextStyles.caption,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "В релизе v${updateState.update.latestVersion}: ${updateState.apkFingerprintShort} ($releaseKeyLabel)",
+                                style = MoneyTextStyles.caption,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                            if (updateState.isPreDownloadCheck) {
+                                Text(
+                                    text = "Проверено заранее до скачивания APK",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                    if (isLegacyDebugRelease) {
+                        Text(
+                            text = "Релиз v${updateState.update.latestVersion} на GitHub собран со старым debug-ключом. Настройте постоянные GitHub Secrets (RELEASE_KEYSTORE_BASE64, STORE_PASSWORD, KEY_PASSWORD) и соберите release-версию, чтобы ключ больше никогда не менялся.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    } else {
+                        Text(
+                            text = "Как перейти на постоянный ключ без потери данных (1 раз):\n" +
+                                "1. Сохраните JSON-копию кнопкой ниже.\n" +
+                                "2. Удалите текущее приложение finnace.\n" +
+                                "3. Скачайте и установите release-APK из GitHub, затем восстановите копию.\n" +
+                                "После этого все будущие обновления с этим ключом будут ставиться поверх в 1 нажатие!",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     if (onTriggerBackupExport != null) {
                         Button(
                             onClick = onTriggerBackupExport,
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("sig_mismatch_backup_btn")
                         ) {
                             Icon(Icons.Outlined.SaveAlt, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
@@ -636,7 +684,9 @@ private fun UpdateStatePanel(
                     }
                     OutlinedButton(
                         onClick = { onOpenExternalReleasePage(updateState.update.downloadUrl) },
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("sig_mismatch_download_btn")
                     ) {
                         Text("2. Скачать APK из GitHub в Загрузки")
                     }

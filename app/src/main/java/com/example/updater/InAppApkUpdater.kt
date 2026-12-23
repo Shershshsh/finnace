@@ -415,6 +415,40 @@ object InAppApkUpdater {
     }
 
     /**
+     * Fast pre-download signature check against the SHA-256 certificate fingerprint published
+     * in GitHub Release notes. Returns null if either side lacks digest metadata (in which case
+     * the full post-download APK certificate check still acts as the authoritative gate).
+     */
+    internal fun evaluatePreDownloadSignature(
+        installedCertDigests: Set<String>,
+        releaseCertSha256: String?
+    ): ApkCompatibilityResult? {
+        val normalizedRelease = normalizeSha256(releaseCertSha256) ?: return null
+        val normalizedInstalled = installedCertDigests.mapNotNull(::normalizeSha256).toSet()
+        if (normalizedInstalled.isEmpty()) return null
+
+        return if (normalizedRelease in normalizedInstalled) {
+            ApkCompatibilityResult.Compatible(
+                installedVersionCode = 0L,
+                apkVersionCode = 0L,
+                signingFingerprintShort = formatShortFingerprint(normalizedRelease)
+            )
+        } else {
+            ApkCompatibilityResult.SignatureMismatch(
+                installedFingerprintShort = formatShortFingerprint(normalizedInstalled.first()),
+                apkFingerprintShort = formatShortFingerprint(normalizedRelease)
+            )
+        }
+    }
+
+    fun normalizeSha256(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        val hexOnly = raw.uppercase().filter { it in '0'..'9' || it in 'A'..'F' }
+        if (hexOnly.length != 64) return null
+        return hexOnly.chunked(2).joinToString(":")
+    }
+
+    /**
      * Commits the verified APK into Android's native [PackageInstaller.Session].
      * System confirmation is delivered back through [UpdateInstallResultReceiver] -> [installEvents].
      */
@@ -485,9 +519,14 @@ object InAppApkUpdater {
         }
     }
 
+    fun getInstalledSigningSha256Digests(context: Context): Set<String> {
+        val info = getInstalledPackageInfoWithSignatures(context.packageManager, context.packageName)
+            ?: return emptySet()
+        return extractSigningSha256Digests(info)
+    }
+
     fun getInstalledSigningFingerprintShort(context: Context): String? {
-        val info = getInstalledPackageInfoWithSignatures(context.packageManager, context.packageName) ?: return null
-        val digest = extractSigningSha256Digests(info).firstOrNull() ?: return null
+        val digest = getInstalledSigningSha256Digests(context).firstOrNull() ?: return null
         return formatShortFingerprint(digest)
     }
 

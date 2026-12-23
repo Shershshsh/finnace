@@ -650,7 +650,15 @@ class BalanceViewModel(
         return PreferencesStore.normalizeGithubRepoSlug(fromBuild)
     }
 
-    fun checkForUpdates(silent: Boolean = false) {
+    private var cachedInstalledCertDigests: Set<String> = emptySet()
+
+    fun checkForUpdates(
+        silent: Boolean = false,
+        installedCertDigests: Set<String> = emptySet()
+    ) {
+        if (installedCertDigests.isNotEmpty()) {
+            cachedInstalledCertDigests = installedCertDigests
+        }
         if (silent && !startupUpdateChecked.compareAndSet(false, true)) return
         val isRobolectric = Build.FINGERPRINT.equals("robolectric", ignoreCase = true)
         if (silent && isRobolectric) return
@@ -667,18 +675,47 @@ class BalanceViewModel(
             if (!silent) {
                 _updateState.value = AppUpdateState.Checking
             }
-            val result = GitHubReleaseChecker.checkLatestRelease(
+            val rawResult = GitHubReleaseChecker.checkLatestRelease(
                 rawRepoSlug = repo,
                 currentVersionName = BuildConfig.VERSION_NAME,
                 trigger = if (silent) "app_launch" else "manual_settings"
             )
-            if (result is AppUpdateState.UpdateAvailable) {
-                lastUpdateCandidate = result
+            val effectiveDigests = installedCertDigests.ifEmpty { cachedInstalledCertDigests }
+            val result = if (rawResult is AppUpdateState.UpdateAvailable) {
+                lastUpdateCandidate = rawResult
+                val preCheck = InAppApkUpdater.evaluatePreDownloadSignature(
+                    installedCertDigests = effectiveDigests,
+                    releaseCertSha256 = rawResult.releaseCertSha256
+                )
+                if (preCheck is ApkCompatibilityResult.SignatureMismatch) {
+                    AppTelemetry.logEvent(
+                        name = "inapp_update_predownload_sig_mismatch",
+                        params = mapOf(
+                            "latest_version" to rawResult.latestVersion,
+                            "release_variant" to (rawResult.signingVariant ?: "unknown")
+                        ),
+                        flushImmediately = true
+                    )
+                    AppUpdateState.SignatureMismatch(
+                        update = rawResult,
+                        installedFingerprintShort = preCheck.installedFingerprintShort,
+                        apkFingerprintShort = preCheck.apkFingerprintShort,
+                        apkFilePath = null,
+                        releaseSigningVariant = rawResult.signingVariant,
+                        isPreDownloadCheck = true
+                    )
+                } else {
+                    rawResult
+                }
+            } else {
+                rawResult
             }
-            if (!silent || result is AppUpdateState.UpdateAvailable) {
+            val isActionableUpdate = result is AppUpdateState.UpdateAvailable ||
+                result is AppUpdateState.SignatureMismatch
+            if (!silent || isActionableUpdate) {
                 _updateState.value = result
             }
-            if (silent && result is AppUpdateState.UpdateAvailable) {
+            if (silent && isActionableUpdate) {
                 _showUpdatePromptDialog.value = true
             }
         }
